@@ -14,6 +14,7 @@ mod returns;
 mod security;
 mod shifts;
 mod till;
+mod warehouses;
 mod totp;
 
 use auth::Role;
@@ -56,6 +57,8 @@ async fn main() -> anyhow::Result<()> {
         .route("/products/by-barcode/:code", get(masters::by_barcode))
         .route("/customers", post(masters::create_customer).get(masters::list_customers))
         .route("/inventory", get(inventory::stock_levels))
+        .route("/warehouses", get(warehouses::list))
+        .route("/warehouses/:id/stock", get(warehouses::stock))
         .route("/sales", post(pos::checkout))
         .route("/transactions", get(pos::list))
         .route("/shifts/current", get(shifts::current))
@@ -80,6 +83,8 @@ async fn main() -> anyhow::Result<()> {
         .route("/customers/:id/sales", get(pos::list_by_customer))
         .route("/inventory/low-stock", get(inventory::low_stock))
         .route("/inventory/adjust", post(inventory::adjust))
+        .route("/inventory/transfers", post(warehouses::transfer))
+        .route("/warehouses", post(warehouses::create))
         .route("/purchase-orders", post(purchasing::create).get(purchasing::list))
         .route("/purchase-orders/:id", get(purchasing::get_one))
         .route("/purchase-orders/:id/receive", post(purchasing::receive))
