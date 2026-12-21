@@ -168,3 +168,17 @@ pub async fn inventory_csv(State(db): State<Db>) -> Result<impl IntoResponse> {
     }
     Ok(csv("inventory.csv".to_string(), out))
 }
+
+/// Export expense records for the selected UTC date range.
+pub async fn expenses_csv(State(db): State<Db>, Query(q): Query<RangeQ>) -> Result<impl IntoResponse> {
+    let (from, to, after) = resolve(&db, &q).await?;
+    let rows: Vec<(i64,String,String,String,String,String,i64,Option<String>)> = sqlx::query_as(
+        "SELECT e.id,e.created_at,e.category,e.description,u.username,e.payment_method,e.amount_cents,e.reference          FROM business_expenses e JOIN users u ON u.id=e.user_id          WHERE e.created_at >= $1 AND e.created_at < $2 ORDER BY e.id")
+        .bind(&from).bind(&after).fetch_all(&db).await?;
+    let mut out=String::from("expense_id,date_utc,category,description,recorded_by,payment_method,amount,reference\\n");
+    for (id,at,category,description,user,payment,amount,reference) in rows {
+        out.push_str(&format!("{id},{},{},{},{},{},{},{}\\n",
+            cell(&at),cell(&category),cell(&description),cell(&user),cell(&payment),amt(amount),cell(reference.as_deref().unwrap_or(""))));
+    }
+    Ok(csv(format!("expenses_{from}_{to}.csv"),out))
+}
