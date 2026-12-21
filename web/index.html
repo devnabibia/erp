@@ -72,6 +72,13 @@ async function api(path,o={}){
   if(!r.ok)throw new Error(j.error||r.statusText);
   return j;
 }
+async function loginRequest(body){
+  const r=await fetch('/login',{method:'POST',credentials:'same-origin',cache:'no-store',
+    headers:{'content-type':'application/json'},body:JSON.stringify(body)});
+  const j=await r.json().catch(()=>({}));
+  if(!r.ok)throw new Error(j.error|| (r.status===401?'Username or password is incorrect':r.statusText));
+  return j;
+}
 function signOut(){token=role=user=null;sessionStorage.clear();cart=[];loginView()}
 
 function loginView(){
@@ -101,9 +108,9 @@ function loginView(){
     finally{b.disabled=false;b.textContent='Reset admin password'}
   };
   $('#lf').onsubmit=async e=>{e.preventDefault();const u=$('#lu').value,p=$('#lp').value;
-    try{const r=await api('/login',{method:'POST',body:{username:u,password:p}});
-      if(r.mfa_required)return otpView(u,p);
-      finishLogin(r,u)}
+    try{const r=await loginRequest({username:u.trim(),password:p});
+      if(r.mfa_required)return otpView(u.trim(),p);
+      finishLogin(r,u.trim())}
     catch(x){toast(x.message,1)}};
 }
 function finishLogin(r,u){
@@ -115,7 +122,7 @@ function otpView(u,p){
   $('#app').innerHTML=`<div class="card login"><h3>Two-factor code</h3><form id="of"><p class="mut">Enter the 6-digit code from your authenticator app, or one of your recovery codes.</p>
    <label>Code<input id="lo" autocomplete="one-time-code" required></label><button class="pri">Sign in</button> <button type="button" class="sm" id="ob">Back</button></form></div>`;
   $('#lo').focus();$('#ob').onclick=loginView;
-  $('#of').onsubmit=async e=>{e.preventDefault();try{finishLogin(await api('/login',{method:'POST',body:{username:u,password:p,otp:$('#lo').value}}),u)}catch(x){toast(x.message,1)}};
+  $('#of').onsubmit=async e=>{e.preventDefault();const b=$('#of button.pri');b.disabled=true;b.textContent='Verifying...';try{finishLogin(await loginRequest({username:u,password:p,otp:$('#lo').value.trim()}),u)}catch(x){toast(x.message,1)}finally{b.disabled=false;b.textContent='Sign in'}};
 }
 
 const tabs=[['pos','POS',1,pos],['tx','Transactions',1,transactions],['till','Shifts',1,till],['stock','Stock',1,stockV],['dash','Dashboard',2,dash],['buy','Purchasing',2,buy],['ret','Returns',2,ret],['reports','Reports',2,reportsV],['contacts','Contacts',2,contacts],['users','Users',3,usersV],['audit','Audit',3,auditV],['acct','Account',1,acct]];
