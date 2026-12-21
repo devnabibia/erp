@@ -92,7 +92,7 @@ function otpView(u,p){
   $('#of').onsubmit=async e=>{e.preventDefault();try{finishLogin(await api('/login',{method:'POST',body:{username:u,password:p,otp:$('#lo').value}}),u)}catch(x){toast(x.message,1)}};
 }
 
-const tabs=[['pos','POS',1,pos],['transactions','Transactions',1,transactionsV],['invoices','Invoices',2,invoicesV],['till','Till',1,till],['shifts','Shifts',1,shiftsV],['stock','Stock',1,stockV],['warehouses','Warehouses',2,warehousesV],['dash','Dashboard',2,dash],['buy','Purchasing',2,buy],['expenses','Expenses',2,expensesV],['ret','Returns',2,ret],['reports','Reports',2,reportsV],['contacts','Contacts',2,contacts],['users','Users',3,usersV],['audit','Audit',3,auditV],['acct','Account',1,acct]];
+const tabs=[['pos','POS',1,pos],['transactions','Transactions',1,transactionsV],['invoices','Invoices',2,invoicesV],['payables','Payables',2,payablesV],['till','Till',1,till],['shifts','Shifts',1,shiftsV],['stock','Stock',1,stockV],['warehouses','Warehouses',2,warehousesV],['dash','Dashboard',2,dash],['buy','Purchasing',2,buy],['expenses','Expenses',2,expensesV],['ret','Returns',2,ret],['reports','Reports',2,reportsV],['contacts','Contacts',2,contacts],['users','Users',3,usersV],['audit','Audit',3,auditV],['acct','Account',1,acct]];
 function appView(){
   $('#app').innerHTML=`<header><h1>ERP</h1><nav id="nav"></nav><span class="who">${esc(user)} · ${esc(role)}</span><button class="ghost" id="out">Sign out</button></header><main id="view"></main>`;
   $('#nav').innerHTML=tabs.filter(t=>rank[role]>=t[2]).map(t=>`<button data-t="${t[0]}">${t[1]}</button>`).join('');
@@ -133,6 +133,28 @@ async function invoicesV(){
     <b>Payments</b><br>${d.payments.map(p=>`${esc(p.received_at)} · ${esc(p.payment_method)} · ${money(p.amount_cents)} ${p.reference?'· '+esc(p.reference):''}`).join('<br>')||'No payments recorded'}</div>`;
   }catch(x){toast(x.message,1)}});
   document.querySelectorAll('[data-pay]').forEach(b=>b.onclick=async()=>{const amount=prompt('Payment amount (KES). Outstanding: '+money(+b.dataset.bal));if(amount===null)return;const amount_cents=cents(amount);if(!amount_cents)return toast('Enter a valid amount',1);const method=prompt('Payment method: cash, card, mobile or bank','cash');if(!method)return;const reference=prompt('Payment reference (optional)','')||null;try{await api('/invoices/'+b.dataset.pay+'/payments',{method:'POST',body:{amount_cents,payment_method:method.trim().toLowerCase(),reference}});toast('Payment recorded');invoicesV()}catch(x){toast(x.message,1)}});
+}
+
+/* ---------- Supplier payables ---------- */
+async function payablesV(){
+  const [rows,pos,suppliers]=await Promise.all([api('/supplier-bills'),api('/purchase-orders'),api('/suppliers')]);
+  const eligible=pos.filter(p=>p.status==='received'&&!rows.some(b=>b.purchase_order_id===p.id));
+  const names=Object.fromEntries(suppliers.map(s=>[s.id,s.name]));
+  const outstanding=rows.reduce((n,b)=>n+b.balance_cents,0);
+  const overdue=rows.filter(b=>b.status==='overdue').length;
+  V().innerHTML=`<div class="stats"><div class="stat"><span>Supplier bills</span><b>${rows.length}</b></div><div class="stat"><span>Outstanding payables</span><b>${money(outstanding)}</b></div><div class="stat"><span>Overdue bills</span><b>${overdue}</b></div></div>
+  <form class="card cols" id="sbf"><div><h3>Create bill from received purchase order</h3>
+    <label>Received purchase order<select id="sbpo" required>${eligible.map(p=>`<option value="${p.id}">PO #${p.id} · ${esc(names[p.supplier_id]||'Supplier')} · ${money(p.total_cents)}</option>`).join('')}</select></label>
+  </div><div><label>Due date<input type="date" id="sbdue" required></label><button class="pri" ${eligible.length?'':'disabled'}>Create supplier bill</button></div></form>
+  <div class="card"><h3>Accounts payable register</h3><div style="overflow:auto"><table><tr><th>Bill</th><th>Supplier</th><th>Due</th><th>Status</th><th class="num">Total</th><th class="num">Paid</th><th class="num">Balance</th><th>Actions</th></tr>
+  ${rows.map(b=>`<tr><td>#${b.id}<br><small class="mut">PO #${b.purchase_order_id}</small></td><td>${esc(b.supplier_name)}</td><td>${esc(b.due_date)}</td><td><span class="${b.status==='overdue'?'short':b.status==='paid'?'bal':'over'}">${esc(b.status)}</span></td><td class="num">${money(b.total_cents)}</td><td class="num">${money(b.paid_cents)}</td><td class="num">${money(b.balance_cents)}</td><td><button class="sm" data-sbdetail="${b.id}">Details</button> ${b.balance_cents>0?`<button class="sm" data-sbpay="${b.id}" data-bal="${b.balance_cents}">Record payment</button>`:''}</td></tr>`).join('')||'<tr><td colspan="8" class="mut">No supplier bills yet.</td></tr>'}
+  </table></div><div id="sbdetail"></div></div>`;
+  $('#sbdue').value=new Date(Date.now()+30*86400000).toISOString().slice(0,10);
+  $('#sbf').onsubmit=async e=>{e.preventDefault();if(!eligible.length)return;try{await api('/supplier-bills',{method:'POST',body:{purchase_order_id:+$('#sbpo').value,due_date:$('#sbdue').value}});toast('Supplier bill created');payablesV()}catch(x){toast(x.message,1)}};
+  document.querySelectorAll('[data-sbdetail]').forEach(b=>b.onclick=async()=>{try{const d=await api('/supplier-bills/'+b.dataset.sbdetail),i=d.bill;
+    $('#sbdetail').innerHTML=`<div class="rcpt"><b>Supplier bill #${i.id}</b> · ${esc(i.supplier_name)}<br>Due ${esc(i.due_date)} · ${esc(i.status)}<br>Total ${money(i.total_cents)} · Paid ${money(i.paid_cents)} · Balance ${money(i.balance_cents)}<hr><b>Payments</b><br>${d.payments.map(p=>`${esc(p.paid_at)} · ${esc(p.payment_method)} · ${money(p.amount_cents)} ${p.reference?'· '+esc(p.reference):''}`).join('<br>')||'No payments recorded'}</div>`;
+  }catch(x){toast(x.message,1)}});
+  document.querySelectorAll('[data-sbpay]').forEach(b=>b.onclick=async()=>{const amount=prompt('Payment amount (KES). Outstanding: '+money(+b.dataset.bal));if(amount===null)return;const amount_cents=cents(amount);if(!amount_cents)return toast('Enter a valid amount',1);const method=prompt('Payment method: cash, card, mobile or bank','bank');if(!method)return;const reference=prompt('Payment reference (optional)','')||null;try{await api('/supplier-bills/'+b.dataset.sbpay+'/payments',{method:'POST',body:{amount_cents,payment_method:method.trim().toLowerCase(),reference}});toast('Supplier payment recorded');payablesV()}catch(x){toast(x.message,1)}});
 }
 
 /* ---------- POS ---------- */
@@ -494,7 +516,7 @@ function section(kind,title,rows){
 }
 
 /* ---------- Audit log (admin) ---------- */
-const AUDIT_ACTIONS=['login','login.failed','warehouse.create','stock.transfer','invoice.create','invoice.payment','product.create','product.update','stock.adjust','po.create','po.receive','sale.return','user.create','user.deactivate','user.activate','user.password_change','user.password_change_failed','user.password_reset','till.open','till.movement','till.close','till.force_close'];
+const AUDIT_ACTIONS=['login','login.failed','warehouse.create','stock.transfer','invoice.create','invoice.payment','supplier_bill.create','supplier_bill.payment','product.create','product.update','stock.adjust','po.create','po.receive','sale.return','user.create','user.deactivate','user.activate','user.password_change','user.password_change_failed','user.password_reset','till.open','till.movement','till.close','till.force_close'];
 async function auditV(){
   V().innerHTML=`<div class="card"><div class="cols"><label>From<input type="date" id="au1"></label><label>To<input type="date" id="au2"></label>
    <label>Action<select id="au3"><option value="">All actions</option>${AUDIT_ACTIONS.map(a=>`<option>${a}</option>`).join('')}</select></label>
