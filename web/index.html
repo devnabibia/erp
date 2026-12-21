@@ -111,20 +111,20 @@ async function invoicesV(){
   const outstanding=rows.filter(x=>x.balance_cents>0).reduce((n,x)=>n+x.balance_cents,0);
   const overdue=rows.filter(x=>x.status==='overdue').length;
   const customerById=Object.fromEntries(customers.map(c=>[c.id,c.name]));
-  const eligible=sales.filter(s=>s.customer_id&&!rows.some(i=>i.sale_id===s.id));
+  const eligible=sales.filter(s=>s.customer_id&&s.payment_method==='credit'&&!rows.some(i=>i.sale_id===s.id));
   V().innerHTML=`<div class="stats">
     <div class="stat"><span>Invoices</span><b>${rows.length}</b></div>
     <div class="stat"><span>Outstanding</span><b>${money(outstanding)}</b></div>
     <div class="stat"><span>Overdue</span><b>${overdue}</b></div>
   </div>
   <form class="card cols" id="if">
-    <div><h3>Create invoice from a customer sale</h3>
+    <div><h3>Create invoice from a customer credit sale</h3>
       <label>Sale<select id="isale" required>${eligible.map(s=>`<option value="${s.id}">Sale #${s.id} · ${esc(customerById[s.customer_id]||'Customer')} · ${money(s.total_cents)}</option>`).join('')}</select></label>
     </div>
     <div><label>Due date<input id="idue" type="date" required></label><button class="pri" ${eligible.length?'':'disabled'}>Create invoice</button></div>
   </form>
   <div class="card"><h3>Invoice register</h3><div style="overflow:auto"><table><tr><th>Invoice</th><th>Customer</th><th>Due</th><th>Status</th><th class="num">Total</th><th class="num">Paid</th><th class="num">Balance</th><th>Actions</th></tr>
-  ${rows.map(i=>`<tr><td>#${i.id}<br><small class="mut">Sale #${i.sale_id}</small></td><td>${esc(i.customer_name)}</td><td>${esc(i.due_date)}</td><td><span class="${i.status==='overdue'?'short':i.status==='paid'?'bal':'over'}">${esc(i.status)}</span></td><td class="num">${money(i.total_cents)}</td><td class="num">${money(i.paid_cents)}</td><td class="num">${money(i.balance_cents)}</td><td><button class="sm" data-inv="${i.id}">Details</button> ${i.balance_cents>0?`<button class="sm" data-pay="${i.id}" data-bal="${i.balance_cents}">Record payment</button>`:''}</td></tr>`).join('')||'<tr><td colspan="8" class="mut">No invoices yet. Create one from a completed customer sale.</td></tr>'}
+  ${rows.map(i=>`<tr><td>#${i.id}<br><small class="mut">Sale #${i.sale_id}</small></td><td>${esc(i.customer_name)}</td><td>${esc(i.due_date)}</td><td><span class="${i.status==='overdue'?'short':i.status==='paid'?'bal':'over'}">${esc(i.status)}</span></td><td class="num">${money(i.total_cents)}</td><td class="num">${money(i.paid_cents)}</td><td class="num">${money(i.balance_cents)}</td><td><button class="sm" data-inv="${i.id}">Details</button> ${i.balance_cents>0?`<button class="sm" data-pay="${i.id}" data-bal="${i.balance_cents}">Record payment</button>`:''}</td></tr>`).join('')||'<tr><td colspan="8" class="mut">No invoices yet. Create one from a customer credit sale.</td></tr>'}
   </table></div><div id="idetail"></div></div>`;
   $('#idue').value=new Date(Date.now()+14*86400000).toISOString().slice(0,10);
   $('#if').onsubmit=async e=>{e.preventDefault();if(!eligible.length)return;try{await api('/invoices',{method:'POST',body:{sale_id:+$('#isale').value,due_date:$('#idue').value}});toast('Invoice created');invoicesV()}catch(x){toast(x.message,1)}};
@@ -143,7 +143,7 @@ async function pos(){
   <div class="card"><h3>Cart</h3><div id="cart"></div>
   <label>Customer (optional)<select id="cust"><option value="">Walk-in</option>${custs.map(c=>`<option value="${c.id}">${esc(c.name)}</option>`).join('')}</select></label>
   <label>Discount<input id="disc" type="number" min="0" step="0.01" value="0"></label>
-  <label>Payment<select id="pay"><option>cash</option><option>card</option><option>mobile</option></select></label>
+  <label>Payment<select id="pay"><option>cash</option><option>card</option><option>mobile</option><option>credit</option></select></label>
   <div class="total"><span>Total</span><b id="tot">0.00</b></div>
   <button class="pri" id="chg">Charge</button><div id="rcpt"></div></div></div>`;
   $('#q').oninput=drawGrid;
