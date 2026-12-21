@@ -284,3 +284,42 @@ pub async fn bootstrap_admin(db: &Db) -> anyhow::Result<()> {
     else { println!("Created user 'admin' from ADMIN_PASSWORD"); }
     Ok(())
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn password_policy_accepts_a_long_unique_password() {
+        assert!(check_password("Nabibia-Secure-2026!Passphrase", "admin").is_ok());
+    }
+
+    #[test]
+    fn password_policy_rejects_short_common_and_username_passwords() {
+        assert!(check_password("short", "admin").is_err());
+        assert!(check_password("password123", "admin").is_err());
+        assert!(check_password("DennisNangendo!", "DennisNangendo!").is_err());
+    }
+
+    #[test]
+    fn password_policy_rejects_passwords_over_128_characters() {
+        assert!(check_password(&"x".repeat(129), "admin").is_err());
+    }
+
+    #[test]
+    fn stored_session_token_hash_is_fixed_length_and_not_the_token() {
+        let token = "test-session-token";
+        let digest = token_hash(token);
+        assert_eq!(digest.len(), 64);
+        assert_ne!(digest, token);
+        assert_eq!(digest, token_hash(token));
+    }
+
+    #[test]
+    fn argon2_password_hash_verifies_only_the_correct_password() {
+        let password = "Nabibia-Secure-2026!Passphrase";
+        let hash = hash_password(password).expect("password hashing should work");
+        assert!(verify(&hash, password));
+        assert!(!verify(&hash, "incorrect-password"));
+    }
+}
