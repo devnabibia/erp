@@ -235,6 +235,7 @@ async function warehousesV(){
     <label>Quantity<input id="whqty" type="number" min="1" step="1" required></label>
     <label>Note (optional)<input id="whnote" maxlength="240"></label><button class="pri">Transfer stock</button></form></div></div>
     <div class="card"><h3>Add warehouse</h3><form id="whnew" class="cols"><label>Warehouse name<input id="whname" maxlength="100" required></label><label>Address (optional)<input id="whaddress" maxlength="240"></label><button class="pri">Add location</button></form></div>`;
+  if(locations.length>1)$('#whto').value=locations[1].id;
   $('#whsel').onchange=()=>drawStock($('#whsel').value);
   $('#whfrom').onchange=()=>{if($('#whfrom').value===$('#whto').value){const other=locations.find(w=>w.id!==+$('#whfrom').value);if(other)$('#whto').value=other.id}};
   $('#whtransfer').onsubmit=async e=>{e.preventDefault();try{
@@ -493,7 +494,7 @@ function section(kind,title,rows){
 }
 
 /* ---------- Audit log (admin) ---------- */
-const AUDIT_ACTIONS=['login','login.failed','product.create','product.update','stock.adjust','po.create','po.receive','sale.return','user.create','user.deactivate','user.activate','user.password_change','user.password_change_failed','user.password_reset','till.open','till.movement','till.close','till.force_close'];
+const AUDIT_ACTIONS=['login','login.failed','warehouse.create','stock.transfer','invoice.create','invoice.payment','product.create','product.update','stock.adjust','po.create','po.receive','sale.return','user.create','user.deactivate','user.activate','user.password_change','user.password_change_failed','user.password_reset','till.open','till.movement','till.close','till.force_close'];
 async function auditV(){
   V().innerHTML=`<div class="card"><div class="cols"><label>From<input type="date" id="au1"></label><label>To<input type="date" id="au2"></label>
    <label>Action<select id="au3"><option value="">All actions</option>${AUDIT_ACTIONS.map(a=>`<option>${a}</option>`).join('')}</select></label>
