@@ -268,6 +268,51 @@ pub async fn reset_password(State(db): State<Db>, Extension(me): Extension<AuthU
     Ok(Json(serde_json::json!({ "reset": id })))
 }
 
+
+#[derive(Deserialize)]
+pub struct RecoveryPw { password: String }
+
+/// One-time break-glass recovery. Requires a high-entropy ADMIN_RECOVERY_TOKEN set by the operator.
+/// The token fingerprint is recorded in the audit log so it cannot be reused after a successful reset.
+pub async fn recover_admin_password(
+    State(db): State<Db>,
+    headers: HeaderMap,
+    Json(body): Json<RecoveryPw>,
+) -> Result<Json<serde_json::Value>> {
+    let configured = std::env::var("ADMIN_RECOVERY_TOKEN").map_err(|_| AppError::Unauthorized)?;
+    let supplied = headers.get("x-admin-recovery-token")
+        .and_then(|v| v.to_str().ok()).unwrap_or("");
+    let expected_hash = Sha256::digest(configured.as_bytes());
+    let supplied_hash = Sha256::digest(supplied.as_bytes());
+    let matches = expected_hash.iter().zip(supplied_hash.iter())
+        .fold(0u8, |acc, (a, b)| acc | (a ^ b)) == 0
+        && configured.len() >= 32;
+    if !matches { return Err(AppError::Unauthorized); }
+
+    check_password(&body.password, "admin")?;
+    let password = body.password.clone();
+    let new_hash = tokio::task::spawn_blocking(move || hash_password(&password))
+        .await.map_err(|_| AppError::BadRequest("password hashing failed".into()))??;
+    let fingerprint = hex(&expected_hash);
+    let mut tx = db.begin().await?;
+    sqlx::query("SELECT pg_advisory_xact_lock(74192831)").execute(&mut *tx).await?;
+    let used: bool = sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM audit_log WHERE action='admin.recovery.completed' AND details->>'token_hash'=$1)")
+        .bind(&fingerprint).fetch_one(&mut *tx).await?;
+    if used { return Err(AppError::Unauthorized); }
+    let admin_id: Option<i64> = sqlx::query_scalar(
+        "SELECT id FROM users WHERE username='admin' AND role='admin' AND active FOR UPDATE")
+        .fetch_optional(&mut *tx).await?;
+    let Some(admin_id) = admin_id else { return Err(AppError::NotFound("active admin account not found".into())); };
+    sqlx::query("UPDATE users SET password_hash=$1 WHERE id=$2")
+        .bind(new_hash).bind(admin_id).execute(&mut *tx).await?;
+    sqlx::query("DELETE FROM sessions WHERE user_id=$1").bind(admin_id).execute(&mut *tx).await?;
+    audit::log_as(&mut tx, Some(admin_id), Some("admin"), "admin.recovery.completed", "user", Some(admin_id),
+        serde_json::json!({"token_hash": fingerprint, "sessions_revoked": true})).await?;
+    tx.commit().await?;
+    Ok(Json(serde_json::json!({"ok": true, "message": "Admin password reset. Sign in with the new password; this recovery token cannot be reused."})))
+}
+
 /// First run: create an admin so the system is usable. Password from ADMIN_PASSWORD, else random and printed once.
 pub async fn bootstrap_admin(db: &Db) -> anyhow::Result<()> {
     let n: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM users").fetch_one(db).await?;
