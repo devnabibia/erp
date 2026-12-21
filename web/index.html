@@ -92,7 +92,7 @@ function otpView(u,p){
   $('#of').onsubmit=async e=>{e.preventDefault();try{finishLogin(await api('/login',{method:'POST',body:{username:u,password:p,otp:$('#lo').value}}),u)}catch(x){toast(x.message,1)}};
 }
 
-const tabs=[['pos','POS',1,pos],['transactions','Transactions',1,transactionsV],['till','Till',1,till],['shifts','Shifts',1,shiftsV],['stock','Stock',1,stockV],['dash','Dashboard',2,dash],['buy','Purchasing',2,buy],['ret','Returns',2,ret],['reports','Reports',2,reportsV],['contacts','Contacts',2,contacts],['users','Users',3,usersV],['audit','Audit',3,auditV],['acct','Account',1,acct]];
+const tabs=[['pos','POS',1,pos],['transactions','Transactions',1,transactionsV],['till','Till',1,till],['shifts','Shifts',1,shiftsV],['stock','Stock',1,stockV],['dash','Dashboard',2,dash],['buy','Purchasing',2,buy],['expenses','Expenses',2,expensesV],['ret','Returns',2,ret],['reports','Reports',2,reportsV],['contacts','Contacts',2,contacts],['users','Users',3,usersV],['audit','Audit',3,auditV],['acct','Account',1,acct]];
 function appView(){
   $('#app').innerHTML=`<header><h1>ERP</h1><nav id="nav"></nav><span class="who">${esc(user)} · ${esc(role)}</span><button class="ghost" id="out">Sign out</button></header><main id="view"></main>`;
   $('#nav').innerHTML=tabs.filter(t=>rank[role]>=t[2]).map(t=>`<button data-t="${t[0]}">${t[1]}</button>`).join('');
@@ -327,6 +327,39 @@ async function shiftsV(){
     (isMgr()?`<div class="card"><h3>All staff shifts</h3>${rows(all,true)}</div>`:'');
   if(!cur.open)$('#shiftstart').onsubmit=async e=>{e.preventDefault();try{await api('/shifts/start',{method:'POST',body:{note:$('#shiftstartnote').value||null}});toast('Shift started');shiftsV()}catch(x){toast(x.message,1)}};
   else $('#shiftend').onsubmit=async e=>{e.preventDefault();try{const r=await api('/shifts/end',{method:'POST',body:{note:$('#shiftendnote').value||null}});toast('Shift ended · '+durationText(r.duration_seconds));shiftsV()}catch(x){toast(x.message,1)}};
+}
+
+/* ---------- Expenses ---------- */
+async function expensesV(){
+  const [rows,totals]=await Promise.all([api('/expenses?limit=300'),api('/expenses/summary')]);
+  const categories=[...new Set(['Rent','Utilities','Transport','Salaries','Supplies','Repairs','Marketing','Other',...rows.map(x=>x.category)])];
+  const draw=list=>{
+    $('#exrows').innerHTML=list.map(x=>`<tr><td>#${x.id}</td><td>${esc(x.created_at)}</td><td>${esc(x.category)}</td><td>${esc(x.description)}</td><td>${esc(x.username)}</td><td>${esc(x.payment_method)}</td><td class="num">${money(x.amount_cents)}</td><td>${esc(x.reference||'—')}</td></tr>`).join('')||'<tr><td colspan="8" class="mut">No expenses recorded.</td></tr>';
+    $('#excount').textContent=list.length+' records shown';
+  };
+  V().innerHTML=`<div class="stats"><div class="stat"><span>Expenses today</span><b>${money(totals.expenses_today_cents)}</b></div><div class="stat"><span>All-time expenses</span><b>${money(totals.expenses_total_cents)}</b></div><div class="stat"><span>Expense records</span><b>${totals.expense_count}</b></div></div>
+  <div class="cols"><form class="card" id="exform"><h3>Record business expense</h3>
+    <label>Category<select id="excat">${categories.map(x=>`<option>${esc(x)}</option>`).join('')}</select></label>
+    <label>Description<input id="exdesc" maxlength="500" required placeholder="What was this expense for?"></label>
+    <label>Amount<input id="examount" type="number" min="0.01" step="0.01" required></label>
+    <label>Paid using<select id="expay"><option value="cash">Cash</option><option value="card">Card</option><option value="mobile">Mobile money</option><option value="bank">Bank transfer</option></select></label>
+    <label>Reference (optional)<input id="exref" maxlength="120" placeholder="Receipt or invoice number"></label>
+    <button class="pri">Save expense</button></form>
+  <div class="card"><h3>Filter expenses</h3><label>From<input type="date" id="exfrom"></label><label>To<input type="date" id="exto"></label>
+    <label>Category<select id="exfilter"><option value="">All categories</option>${categories.map(x=>`<option>${esc(x)}</option>`).join('')}</select></label>
+    <button class="sm" id="exapply">Apply filters</button> <button class="sm" id="exclear">Clear</button>
+    <p class="mut" id="excount"></p></div></div>
+  <div class="card"><h3>Expense register</h3><div style="overflow:auto"><table><tr><th>#</th><th>Date (UTC)</th><th>Category</th><th>Description</th><th>Recorded by</th><th>Payment</th><th class="num">Amount</th><th>Reference</th></tr><tbody id="exrows"></tbody></table></div></div>`;
+  draw(rows);
+  $('#exform').onsubmit=async e=>{e.preventDefault();try{
+    await api('/expenses',{method:'POST',body:{category:$('#excat').value,description:$('#exdesc').value,amount_cents:cents($('#examount').value),payment_method:$('#expay').value,reference:$('#exref').value||null}});
+    toast('Expense recorded');expensesV();
+  }catch(x){toast(x.message,1)}};
+  $('#exapply').onclick=async()=>{try{
+    const q=new URLSearchParams();if($('#exfrom').value)q.set('from',$('#exfrom').value);if($('#exto').value)q.set('to',$('#exto').value);if($('#exfilter').value)q.set('category',$('#exfilter').value);
+    draw(await api('/expenses?'+q.toString()));
+  }catch(x){toast(x.message,1)}};
+  $('#exclear').onclick=()=>expensesV();
 }
 
 /* ---------- Reports ---------- */
