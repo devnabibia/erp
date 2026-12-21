@@ -276,9 +276,15 @@ pub struct RecoveryPw { password: String }
 /// The token fingerprint is recorded in the audit log so it cannot be reused after a successful reset.
 pub async fn recover_admin_password(
     State(db): State<Db>,
+    ConnectInfo(peer): ConnectInfo<SocketAddr>,
     headers: HeaderMap,
     Json(body): Json<RecoveryPw>,
 ) -> Result<Json<serde_json::Value>> {
+    // Recovery is a public endpoint: throttle guesses independently from ordinary sign-in.
+    let ip = crate::security::client_ip(&headers, peer);
+    if let Some(secs) = crate::security::blocked(&ip, "admin-recovery") {
+        return Err(AppError::TooMany(secs));
+    }
     let configured = std::env::var("ADMIN_RECOVERY_TOKEN").map_err(|_| AppError::Unauthorized)?;
     let supplied = headers.get("x-admin-recovery-token")
         .and_then(|v| v.to_str().ok()).unwrap_or("");
@@ -287,7 +293,11 @@ pub async fn recover_admin_password(
     let matches = expected_hash.iter().zip(supplied_hash.iter())
         .fold(0u8, |acc, (a, b)| acc | (a ^ b)) == 0
         && configured.len() >= 32;
-    if !matches { return Err(AppError::Unauthorized); }
+    if !matches {
+        crate::security::record_failure(&ip, "admin-recovery");
+        return Err(AppError::Unauthorized);
+    }
+    crate::security::record_success(&ip, "admin-recovery");
 
     check_password(&body.password, "admin")?;
     let password = body.password.clone();
