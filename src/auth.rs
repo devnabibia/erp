@@ -71,6 +71,9 @@ pub fn init_dummy_hash() { DUMMY_HASH.get_or_init(|| hash_password("timing-equal
 
 /// Password rules: 10+ characters, not the username, not an obvious one.
 pub fn check_password(pw: &str, username: &str) -> Result<()> {
+    if pw.chars().count() > 128 {
+        return Err(AppError::BadRequest("password must be 128 characters or fewer".into()));
+    }
     const COMMON: [&str; 12] = ["password12", "password123", "password1234", "1234567890", "12345678910", "qwertyuiop", "qwerty12345",
         "letmein1234", "admin12345", "welcome123", "iloveyou12", "changeme123"];
     let l = pw.to_lowercase();
@@ -94,24 +97,28 @@ async fn reject_login(db: &Db, username: &str, user_id: Option<i64>, why: &str, 
 }
 
 pub async fn login(State(db): State<Db>, ConnectInfo(peer): ConnectInfo<SocketAddr>, headers: HeaderMap, Json(l): Json<Login>) -> Result<Json<serde_json::Value>> {
+    let username = l.username.trim();
+    if username.is_empty() || username.chars().count() > 100 || l.password.chars().count() > 128 {
+        return Err(AppError::BadRequest("enter a valid username and password".into()));
+    }
     let ip = crate::security::client_ip(&headers, peer);
-    if let Some(secs) = crate::security::blocked(&ip, &l.username) {
+    if let Some(secs) = crate::security::blocked(&ip, username) {
         return Err(AppError::TooMany(secs));
     }
     let row: Option<(i64, String, String)> = sqlx::query_as(
         "SELECT id, password_hash, role FROM users WHERE username=$1 AND active")
-        .bind(&l.username).fetch_optional(&db).await?;
+        .bind(username).fetch_optional(&db).await?;
     let Some((uid, phash, role)) = row else {
         // Spend the same time as a real check so response time does not reveal which usernames exist.
         let (dummy, pw) = (DUMMY_HASH.get().cloned().unwrap_or_default(), l.password.clone());
         let _ = tokio::task::spawn_blocking(move || verify(&dummy, &pw)).await;
-        reject_login(&db, &l.username, None, "unknown or inactive user", &ip).await;
+        reject_login(&db, username, None, "unknown or inactive user", &ip).await;
         return Err(AppError::Unauthorized);
     };
     let pw = l.password.clone();
     let ok = tokio::task::spawn_blocking(move || verify(&phash, &pw)).await.unwrap_or(false);
     if !ok {
-        reject_login(&db, &l.username, Some(uid), "wrong password", &ip).await;
+        reject_login(&db, username, Some(uid), "wrong password", &ip).await;
         return Err(AppError::Unauthorized);
     }
 
@@ -127,19 +134,19 @@ pub async fn login(State(db): State<Db>, ConnectInfo(peer): ConnectInfo<SocketAd
         };
         if !crate::mfa::consume_otp(&mut tx, uid, &st, otp).await? {
             tx.rollback().await?;
-            reject_login(&db, &l.username, Some(uid), "wrong one-time code", &ip).await;
+            reject_login(&db, username, Some(uid), "wrong one-time code", &ip).await;
             return Err(AppError::Unauthorized);
         }
         second_factor = true;
     }
-    crate::security::record_success(&ip, &l.username);
+    crate::security::record_success(&ip, username);
 
     let mut raw = [0u8; 32];
     OsRng.fill_bytes(&mut raw);
     let token = hex(&raw);
     sqlx::query("INSERT INTO sessions (token_hash, user_id, expires_at) VALUES ($1,$2, now() + interval '12 hours')")
         .bind(token_hash(&token)).bind(uid).execute(&mut *tx).await?;
-    audit::log_as(&mut tx, Some(uid), Some(&l.username), "login", "user", Some(uid), serde_json::json!({"ip": ip, "mfa": second_factor})).await?;
+    audit::log_as(&mut tx, Some(uid), Some(username), "login", "user", Some(uid), serde_json::json!({"ip": ip, "mfa": second_factor})).await?;
     tx.commit().await?;
     let setup_required = !st.enabled && crate::mfa::required_for(&role);
     Ok(Json(serde_json::json!({ "token": token, "role": role, "expires_in_hours": 12, "mfa_setup_required": setup_required })))
