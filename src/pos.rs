@@ -110,8 +110,13 @@ pub async fn list_mine(State(db): State<Db>, Extension(user): Extension<AuthUser
     Ok(Json(rows))
 }
 
-pub async fn get_one(State(db): State<Db>, Path(id): Path<i64>) -> Result<Json<Receipt>> {
-    Ok(Json(load(&db, id).await?))
+pub async fn get_one(State(db): State<Db>, Extension(user): Extension<AuthUser>, Path(id): Path<i64>) -> Result<Json<Receipt>> {
+    let receipt = load(&db, id).await?;
+    // Cashiers may open only their own receipts; managers and admins can inspect any sale.
+    if user.role == crate::auth::Role::Cashier && receipt.sale.user_id != Some(user.id) {
+        return Err(AppError::NotFound("sale not found".into()));
+    }
+    Ok(Json(receipt))
 }
 
 /// A customer's purchase history (newest first).
