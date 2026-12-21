@@ -2,6 +2,7 @@ mod audit;
 mod auth;
 mod db;
 mod error;
+mod expenses;
 mod inventory;
 mod masters;
 mod mfa;
@@ -84,6 +85,7 @@ async fn main() -> anyhow::Result<()> {
         .route("/sales", get(pos::list))
         .route("/sales/:id/returns", post(returns::create).get(returns::list_for_sale))
         .route("/reports/summary", get(reports::summary))
+        .route("/expenses", post(expenses::create).get(expenses::list))
         .route("/shifts", get(shifts::all))
         .route("/shifts/:id", get(shifts::detail))
         .route("/till/sessions", get(till::all))
