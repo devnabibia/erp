@@ -92,7 +92,7 @@ function otpView(u,p){
   $('#of').onsubmit=async e=>{e.preventDefault();try{finishLogin(await api('/login',{method:'POST',body:{username:u,password:p,otp:$('#lo').value}}),u)}catch(x){toast(x.message,1)}};
 }
 
-const tabs=[['pos','POS',1,pos],['transactions','Transactions',1,transactionsV],['till','Till',1,till],['shifts','Shifts',1,shiftsV],['stock','Stock',1,stockV],['dash','Dashboard',2,dash],['buy','Purchasing',2,buy],['expenses','Expenses',2,expensesV],['ret','Returns',2,ret],['reports','Reports',2,reportsV],['contacts','Contacts',2,contacts],['users','Users',3,usersV],['audit','Audit',3,auditV],['acct','Account',1,acct]];
+const tabs=[['pos','POS',1,pos],['transactions','Transactions',1,transactionsV],['invoices','Invoices',2,invoicesV],['till','Till',1,till],['shifts','Shifts',1,shiftsV],['stock','Stock',1,stockV],['dash','Dashboard',2,dash],['buy','Purchasing',2,buy],['expenses','Expenses',2,expensesV],['ret','Returns',2,ret],['reports','Reports',2,reportsV],['contacts','Contacts',2,contacts],['users','Users',3,usersV],['audit','Audit',3,auditV],['acct','Account',1,acct]];
 function appView(){
   $('#app').innerHTML=`<header><h1>ERP</h1><nav id="nav"></nav><span class="who">${esc(user)} · ${esc(role)}</span><button class="ghost" id="out">Sign out</button></header><main id="view"></main>`;
   $('#nav').innerHTML=tabs.filter(t=>rank[role]>=t[2]).map(t=>`<button data-t="${t[0]}">${t[1]}</button>`).join('');
@@ -103,6 +103,36 @@ function appView(){
 async function show(t){
   document.querySelectorAll('#nav button').forEach(b=>b.classList.toggle('on',b.dataset.t===t));
   try{await tabs.find(x=>x[0]===t)[3]()}catch(e){toast(e.message,1)}
+}
+
+/* ---------- Invoices ---------- */
+async function invoicesV(){
+  const [rows,sales,customers]=await Promise.all([api('/invoices'),api('/sales'),api('/customers')]);
+  const outstanding=rows.filter(x=>x.balance_cents>0).reduce((n,x)=>n+x.balance_cents,0);
+  const overdue=rows.filter(x=>x.status==='overdue').length;
+  const customerById=Object.fromEntries(customers.map(c=>[c.id,c.name]));
+  const eligible=sales.filter(s=>s.customer_id&&!rows.some(i=>i.sale_id===s.id));
+  V().innerHTML=`<div class="stats">
+    <div class="stat"><span>Invoices</span><b>${rows.length}</b></div>
+    <div class="stat"><span>Outstanding</span><b>${money(outstanding)}</b></div>
+    <div class="stat"><span>Overdue</span><b>${overdue}</b></div>
+  </div>
+  <form class="card cols" id="if">
+    <div><h3>Create invoice from a customer sale</h3>
+      <label>Sale<select id="isale" required>${eligible.map(s=>`<option value="${s.id}">Sale #${s.id} · ${esc(customerById[s.customer_id]||'Customer')} · ${money(s.total_cents)}</option>`).join('')}</select></label>
+    </div>
+    <div><label>Due date<input id="idue" type="date" required></label><button class="pri" ${eligible.length?'':'disabled'}>Create invoice</button></div>
+  </form>
+  <div class="card"><h3>Invoice register</h3><div style="overflow:auto"><table><tr><th>Invoice</th><th>Customer</th><th>Due</th><th>Status</th><th class="num">Total</th><th class="num">Paid</th><th class="num">Balance</th><th>Actions</th></tr>
+  ${rows.map(i=>`<tr><td>#${i.id}<br><small class="mut">Sale #${i.sale_id}</small></td><td>${esc(i.customer_name)}</td><td>${esc(i.due_date)}</td><td><span class="${i.status==='overdue'?'short':i.status==='paid'?'bal':'over'}">${esc(i.status)}</span></td><td class="num">${money(i.total_cents)}</td><td class="num">${money(i.paid_cents)}</td><td class="num">${money(i.balance_cents)}</td><td><button class="sm" data-inv="${i.id}">Details</button> ${i.balance_cents>0?`<button class="sm" data-pay="${i.id}" data-bal="${i.balance_cents}">Record payment</button>`:''}</td></tr>`).join('')||'<tr><td colspan="8" class="mut">No invoices yet. Create one from a completed customer sale.</td></tr>'}
+  </table></div><div id="idetail"></div></div>`;
+  $('#idue').value=new Date(Date.now()+14*86400000).toISOString().slice(0,10);
+  $('#if').onsubmit=async e=>{e.preventDefault();if(!eligible.length)return;try{await api('/invoices',{method:'POST',body:{sale_id:+$('#isale').value,due_date:$('#idue').value}});toast('Invoice created');invoicesV()}catch(x){toast(x.message,1)}};
+  document.querySelectorAll('[data-inv]').forEach(b=>b.onclick=async()=>{try{const d=await api('/invoices/'+b.dataset.inv);const i=d.invoice;
+    $('#idetail').innerHTML=`<div class="rcpt"><b>Invoice #${i.id}</b> · ${esc(i.customer_name)}<br>Due ${esc(i.due_date)} · ${esc(i.status)}<br>Total ${money(i.total_cents)} · Paid ${money(i.paid_cents)} · Balance ${money(i.balance_cents)}<hr>
+    <b>Payments</b><br>${d.payments.map(p=>`${esc(p.received_at)} · ${esc(p.payment_method)} · ${money(p.amount_cents)} ${p.reference?'· '+esc(p.reference):''}`).join('<br>')||'No payments recorded'}</div>`;
+  }catch(x){toast(x.message,1)}});
+  document.querySelectorAll('[data-pay]').forEach(b=>b.onclick=async()=>{const amount=prompt('Payment amount (KES). Outstanding: '+money(+b.dataset.bal));if(amount===null)return;const amount_cents=cents(amount);if(!amount_cents)return toast('Enter a valid amount',1);const method=prompt('Payment method: cash, card, mobile or bank','cash');if(!method)return;const reference=prompt('Payment reference (optional)','')||null;try{await api('/invoices/'+b.dataset.pay+'/payments',{method:'POST',body:{amount_cents,payment_method:method.trim().toLowerCase(),reference}});toast('Payment recorded');invoicesV()}catch(x){toast(x.message,1)}});
 }
 
 /* ---------- POS ---------- */
