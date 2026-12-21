@@ -101,6 +101,7 @@ async fn main() -> anyhow::Result<()> {
         .route("/", get(|| async { axum::response::Html(security::INDEX_HTML) }))
         .route("/health", get(|| async { "ok" }))
         .route("/login", post(auth::login))
+        .route("/admin/recovery", post(auth::recover_admin_password))
         .merge(staff)
         .merge(manager)
         .merge(admin)
