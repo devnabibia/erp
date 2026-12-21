@@ -373,7 +373,7 @@ async function download(path,name){
 async function reportsV(){
   V().innerHTML=`<div class="card"><div class="cols"><label>From<input type="date" id="rf"></label><label>To<input type="date" id="rt"></label></div>
    <div class="qk"><button class="sm" data-k="0">Today</button><button class="sm" data-k="6">Last 7 days</button><button class="sm" data-k="29">Last 30 days</button><button class="sm" data-k="m">This month</button>
-   <button class="sm" id="dls">Download sales CSV</button><button class="sm" id="dli">Download inventory CSV</button></div></div><div id="rep"></div>`;
+   <button class="sm" id="dls">Download sales CSV</button><button class="sm" id="dli">Download inventory CSV</button><button class="sm" id="dle">Download expenses CSV</button></div></div><div id="rep"></div>`;
   const load=async()=>{
     try{
       const r=await api('/reports/range?from='+encodeURIComponent($('#rf').value)+'&to='+encodeURIComponent($('#rt').value));
@@ -384,6 +384,7 @@ async function reportsV(){
   $('#rf').onchange=load;$('#rt').onchange=load;
   $('#dls').onclick=()=>download('/reports/export/sales.csv?from='+$('#rf').value+'&to='+$('#rt').value,'sales_'+$('#rf').value+'_'+$('#rt').value+'.csv').catch(e=>toast(e.message,1));
   $('#dli').onclick=()=>download('/reports/export/inventory.csv','inventory.csv').catch(e=>toast(e.message,1));
+  $('#dle').onclick=()=>download('/reports/export/expenses.csv?from='+$('#rf').value+'&to='+$('#rt').value,'expenses_'+$('#rf').value+'_'+$('#rt').value+'.csv').catch(e=>toast(e.message,1));
   load();
 }
 function draw(r){
