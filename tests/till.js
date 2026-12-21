@@ -11,7 +11,7 @@ async function session(user,pw){
   const S=await session('c1','cashierpass1');const {w,d,$}=S;const errs=[];w.addEventListener('error',e=>errs.push(e.message));
   const toasts=()=>[...d.querySelectorAll('.toast')].map(t=>t.textContent);
   const stat=l=>[...d.querySelectorAll('.stat')].find(s=>s.textContent.startsWith(l))?.querySelector('b').textContent;
-  ok([...d.querySelectorAll('#nav button')].map(b=>b.textContent).join()==='POS,Till,Stock,Account','cashier tabs: POS, Till, Stock, Account');
+  ok([...d.querySelectorAll('#nav button')].map(b=>b.textContent).join()==='POS,Transactions,Shifts,Stock,Account','cashier tabs: POS, Transactions, Shifts, Stock, Account');
   ok($('#tillbar').textContent.includes('No till open'),'POS banner warns that no till is open');
   d.querySelector('[data-t=till]').click();await sleep(500);
   $('#t1').value='100';$('#tof').requestSubmit();await sleep(700);
