@@ -65,3 +65,11 @@ pub async fn list(State(db): State<Db>, Query(q): Query<ExpenseQuery>) -> Result
         .bind(from).bind(after).bind(category).bind(limit).fetch_all(&db).await?;
     Ok(Json(rows))
 }
+
+/// Compact expense totals for the manager dashboard.
+pub async fn summary(State(db): State<Db>) -> Result<Json<serde_json::Value>> {
+    let (today,total,count):(i64,i64,i64)=sqlx::query_as(
+        "SELECT COALESCE(SUM(amount_cents) FILTER (WHERE LEFT(created_at,10)=to_char(now() AT TIME ZONE 'UTC','YYYY-MM-DD')),0)::BIGINT,          COALESCE(SUM(amount_cents),0)::BIGINT, COUNT(*)::BIGINT FROM business_expenses")
+        .fetch_one(&db).await?;
+    Ok(Json(serde_json::json!({"expenses_today_cents":today,"expenses_total_cents":total,"expense_count":count})))
+}
