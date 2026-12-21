@@ -43,8 +43,8 @@ pub async fn checkout(State(db): State<Db>, Extension(user): Extension<AuthUser>
     if req.lines.is_empty() {
         return Err(AppError::BadRequest("cart is empty".into()));
     }
-    if !["cash", "card", "mobile"].contains(&req.payment_method.as_str()) {
-        return Err(AppError::BadRequest("payment_method must be cash, card or mobile".into()));
+    if !["cash", "card", "mobile", "credit"].contains(&req.payment_method.as_str()) {
+        return Err(AppError::BadRequest("payment_method must be cash, card, mobile or credit".into()));
     }
     if req.discount_cents < 0 {
         return Err(AppError::BadRequest("discount must be >= 0".into()));
