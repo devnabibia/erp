@@ -15,7 +15,7 @@ pub const TODAY: &str = "to_char(now() AT TIME ZONE 'UTC', 'YYYY-MM-DD')";
 
 /// Creates the application pool and pins every connection to the isolated ERP schema.
 /// Supabase's pooler does not reliably apply URL search_path options, so set it on connect.
-fn app_pool() -> PgPoolOptions<'static, sqlx::Postgres> {
+fn app_pool() -> PgPoolOptions {
     PgPoolOptions::new()
         .max_connections(10)
         .after_connect(|conn, _meta| Box::pin(async move {
