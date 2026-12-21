@@ -35,9 +35,12 @@ pub async fn create(State(db): State<Db>, Extension(me): Extension<AuthUser>, Js
         return Err(AppError::BadRequest("provide a valid sale_id and due_date (YYYY-MM-DD)".into()));
     }
     let mut tx = db.begin().await?;
-    let sale: Option<(Option<i64>, i64)> = sqlx::query_as("SELECT customer_id,total_cents FROM sales WHERE id=$1 FOR UPDATE")
+    let sale: Option<(Option<i64>, i64, String)> = sqlx::query_as("SELECT customer_id,total_cents,payment_method FROM sales WHERE id=$1 FOR UPDATE")
         .bind(req.sale_id).fetch_optional(&mut *tx).await?;
-    let (customer_id, total) = sale.ok_or_else(|| AppError::NotFound("sale not found".into()))?;
+    let (customer_id, total, payment_method) = sale.ok_or_else(|| AppError::NotFound("sale not found".into()))?;
+    if payment_method != "credit" {
+        return Err(AppError::BadRequest("only credit sales can be invoiced; paid cash/card/mobile sales are already settled".into()));
+    }
     let customer_id = customer_id.ok_or_else(|| AppError::BadRequest("an invoice requires a sale linked to a customer".into()))?;
     let invoice_id: i64 = sqlx::query_scalar(
         "INSERT INTO invoices (sale_id,customer_id,due_date,total_cents,created_by) VALUES ($1,$2,$3::date,$4,$5) RETURNING id")
@@ -57,7 +60,7 @@ pub async fn list(State(db): State<Db>, Query(q): Query<InvoiceQuery>) -> Result
         return Err(AppError::BadRequest("status must be paid, unpaid or overdue".into()));
     }
     // Aggregate filtering belongs in HAVING, not WHERE; build the query with a HAVING predicate.
-    sql = format!("{SELECT_INVOICES} WHERE ($2::bigint IS NULL OR i.customer_id=$2) GROUP BY i.id,c.name HAVING ($1::text IS NULL OR CASE WHEN COALESCE(SUM(p.amount_cents),0)>=i.total_cents THEN 'paid' WHEN i.due_date<CURRENT_DATE THEN 'overdue' ELSE 'unpaid' END=$1) ORDER BY i.id DESC LIMIT 500");
+    let sql = format!("{SELECT_INVOICES} WHERE ($2::bigint IS NULL OR i.customer_id=$2) GROUP BY i.id,c.name HAVING ($1::text IS NULL OR CASE WHEN COALESCE(SUM(p.amount_cents),0)>=i.total_cents THEN 'paid' WHEN i.due_date<CURRENT_DATE THEN 'overdue' ELSE 'unpaid' END=$1) ORDER BY i.id DESC LIMIT 500");
     let rows = sqlx::query_as::<_, InvoiceRow>(&sql).bind(q.status).bind(q.customer_id).fetch_all(&db).await?;
     Ok(Json(rows))
 }
