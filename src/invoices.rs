@@ -39,10 +39,12 @@ pub async fn create(State(db): State<Db>, Extension(me): Extension<AuthUser>, Js
         .bind(req.sale_id).fetch_optional(&mut *tx).await?;
     let (customer_id, total) = sale.ok_or_else(|| AppError::NotFound("sale not found".into()))?;
     let customer_id = customer_id.ok_or_else(|| AppError::BadRequest("an invoice requires a sale linked to a customer".into()))?;
-    let row = sqlx::query_as::<_, InvoiceRow>(&format!(
-        "{SELECT_INVOICES} WHERE i.id = (INSERT INTO invoices (sale_id,customer_id,due_date,total_cents,created_by) VALUES ($1,$2,$3::date,$4,$5) RETURNING id) GROUP BY i.id,c.name"))
+    let invoice_id: i64 = sqlx::query_scalar(
+        "INSERT INTO invoices (sale_id,customer_id,due_date,total_cents,created_by) VALUES ($1,$2,$3::date,$4,$5) RETURNING id")
         .bind(req.sale_id).bind(customer_id).bind(&req.due_date).bind(total).bind(me.id)
         .fetch_one(&mut *tx).await?;
+    let row = sqlx::query_as::<_, InvoiceRow>(&format!("{SELECT_INVOICES} WHERE i.id=$1 GROUP BY i.id,c.name"))
+        .bind(invoice_id).fetch_one(&mut *tx).await?;
     audit::log(&mut tx, Some(&me), "invoice.create", "invoice", Some(row.id),
         json!({"sale_id": row.sale_id, "customer_id": row.customer_id, "total_cents": row.total_cents, "due_date": row.due_date})).await?;
     tx.commit().await?;
@@ -79,9 +81,9 @@ pub async fn add_payment(State(db): State<Db>, Extension(me): Extension<AuthUser
     }
     let reference = req.reference.map(|s| s.trim().chars().take(120).collect::<String>()).filter(|s| !s.is_empty());
     let mut tx = db.begin().await?;
-    let exists: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM invoices WHERE id=$1 FOR UPDATE)")
-        .bind(id).fetch_one(&mut *tx).await?;
-    if !exists { return Err(AppError::NotFound("invoice not found".into())); }
+    let locked: Option<i64> = sqlx::query_scalar("SELECT id FROM invoices WHERE id=$1 FOR UPDATE")
+        .bind(id).fetch_optional(&mut *tx).await?;
+    if locked.is_none() { return Err(AppError::NotFound("invoice not found".into())); }
     let paid: i64 = sqlx::query_scalar("SELECT COALESCE(SUM(amount_cents),0)::BIGINT FROM invoice_payments WHERE invoice_id=$1")
         .bind(id).fetch_one(&mut *tx).await?;
     let total: i64 = sqlx::query_scalar("SELECT total_cents FROM invoices WHERE id=$1").bind(id).fetch_one(&mut *tx).await?;
