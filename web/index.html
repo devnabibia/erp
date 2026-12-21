@@ -1,0 +1,418 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>ERP</title>
+<style>
+:root{--bg:#f5f6f8;--card:#fff;--ink:#1d2330;--mut:#6b7385;--line:#e3e6ec;--acc:#2f5bea;--bad:#d23c3c;--ok:#1f8f5f;--lowbg:#fff3e0}
+@media(prefers-color-scheme:dark){:root{--bg:#12151c;--card:#1b2030;--ink:#e8ebf3;--mut:#98a1b5;--line:#2b3247;--acc:#6b8bff;--bad:#ff6b6b;--ok:#46c48f;--lowbg:#3a2f1c}}
+*{box-sizing:border-box}
+body{margin:0;font:15px/1.4 system-ui,-apple-system,Segoe UI,sans-serif;background:var(--bg);color:var(--ink)}
+header{display:flex;gap:12px;align-items:center;padding:10px 16px;background:var(--card);border-bottom:1px solid var(--line);flex-wrap:wrap}
+header h1{font-size:17px;margin:0 8px 0 0}
+nav{display:flex;gap:6px;flex-wrap:wrap;flex:1}
+nav button,.ghost{background:none;border:1px solid transparent;color:var(--ink);padding:6px 12px;border-radius:8px;cursor:pointer;font:inherit}
+nav button.on{background:var(--acc);color:#fff}
+.who{color:var(--mut);font-size:13px}
+main{padding:16px;max-width:1100px;margin:0 auto}
+.card{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:14px;margin-bottom:14px}
+.card h3{margin:0 0 10px;font-size:15px}
+.split{display:grid;grid-template-columns:1fr 340px;gap:14px}
+@media(max-width:760px){.split{grid-template-columns:1fr}}
+.grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(130px,1fr));gap:8px;margin-top:10px}
+.tile{display:flex;flex-direction:column;gap:2px;text-align:left;background:var(--card);border:1px solid var(--line);border-radius:10px;padding:10px;cursor:pointer;color:var(--ink);font:inherit}
+.tile:disabled{opacity:.45;cursor:not-allowed}
+.tile span{color:var(--acc);font-weight:600}.tile small{color:var(--mut)}
+input,select,button{font:inherit}
+input,select{width:100%;padding:8px 10px;border:1px solid var(--line);border-radius:8px;background:var(--bg);color:var(--ink)}
+label{display:block;margin:8px 0;font-size:13px;color:var(--mut)}
+button.pri{width:100%;padding:11px;background:var(--acc);color:#fff;border:0;border-radius:10px;cursor:pointer;font-weight:600;margin-top:8px}
+button.sm{padding:4px 10px;border:1px solid var(--line);border-radius:7px;background:var(--card);color:var(--ink);cursor:pointer}
+.row{display:flex;justify-content:space-between;align-items:center;gap:8px;padding:6px 0;border-bottom:1px solid var(--line)}
+.total{display:flex;justify-content:space-between;font-size:18px;margin:10px 0 4px}
+table{width:100%;border-collapse:collapse}
+th,td{text-align:left;padding:7px 8px;border-bottom:1px solid var(--line)}
+th{color:var(--mut);font-weight:500;font-size:13px}
+tr.low td{background:var(--lowbg)}
+.num{text-align:right}.mut{color:var(--mut)}
+.stats{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:10px;margin-bottom:14px}
+.stat{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:12px}
+.stat b{display:block;font-size:20px}.stat span{color:var(--mut);font-size:13px}
+.cols{display:grid;grid-template-columns:repeat(auto-fit,minmax(240px,1fr));gap:10px}
+.rcpt{border:1px dashed var(--line);border-radius:10px;padding:10px;margin-top:10px;font-size:14px}
+#toasts{position:fixed;bottom:16px;left:50%;transform:translateX(-50%);display:flex;flex-direction:column;gap:6px;z-index:9}
+.toast{background:var(--ok);color:#fff;padding:9px 16px;border-radius:10px}.toast.bad{background:var(--bad)}
+.login{max-width:340px;margin:12vh auto}
+.bar{flex:1;background:var(--line);border-radius:6px;height:10px;min-width:60px}.bar i{display:block;height:100%;background:var(--acc);border-radius:6px}.bar i.neg{background:var(--bad)}
+.short{color:var(--bad)}.over{color:var(--acc)}.bal{color:var(--ok)}
+.qk{display:flex;gap:6px;flex-wrap:wrap;margin-top:6px}.dt{width:92px;color:var(--mut);font-size:13px}
+@media print{body *{visibility:hidden}.rcpt,.rcpt *{visibility:visible}.rcpt{position:absolute;left:0;top:0;width:100%;border:0}.noprint{display:none!important}}
+</style></head>
+<body>
+<div id="app"></div><div id="toasts"></div>
+<script>
+const $=s=>document.querySelector(s), V=()=>$('#view');
+const esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const money=c=>(c/100).toFixed(2), cents=v=>Math.round((parseFloat(v)||0)*100);
+const rank={cashier:1,manager:2,admin:3};
+let token=sessionStorage.getItem('t'), role=sessionStorage.getItem('r'), user=sessionStorage.getItem('u');
+let prods=[], stock={}, cart=[], poLines=[], custs=[];
+const isMgr=()=>rank[role]>=2;
+
+function toast(m,bad){const d=document.createElement('div');d.className='toast'+(bad?' bad':'');d.textContent=m;$('#toasts').append(d);setTimeout(()=>d.remove(),3500)}
+async function api(path,o={}){
+  const r=await fetch(path,{method:o.method||'GET',headers:{'content-type':'application/json',...(token?{Authorization:'Bearer '+token}:{})},body:o.body?JSON.stringify(o.body):undefined});
+  const j=await r.json().catch(()=>({}));
+  if(r.status===401&&token){signOut();throw new Error('Session expired, please sign in')}
+  if(r.status===403&&j.mfa_setup_required&&token){show('acct')}
+  if(!r.ok)throw new Error(j.error||r.statusText);
+  return j;
+}
+function signOut(){token=role=user=null;sessionStorage.clear();cart=[];loginView()}
+
+function loginView(){
+  $('#app').innerHTML=`<div class="card login"><h3>Sign in</h3><form id="lf">
+  <label>Username<input id="lu" autocomplete="username" required></label>
+  <label>Password<input id="lp" type="password" autocomplete="current-password" required></label>
+  <button class="pri">Sign in</button></form></div>`;
+  $('#lf').onsubmit=async e=>{e.preventDefault();const u=$('#lu').value,p=$('#lp').value;
+    try{const r=await api('/login',{method:'POST',body:{username:u,password:p}});
+      if(r.mfa_required)return otpView(u,p);
+      finishLogin(r,u)}
+    catch(x){toast(x.message,1)}};
+}
+function finishLogin(r,u){
+  token=r.token;role=r.role;user=u;
+  sessionStorage.setItem('t',token);sessionStorage.setItem('r',role);sessionStorage.setItem('u',user);appView();
+  if(r.mfa_setup_required){show('acct');toast('Your role requires two-factor authentication. Set it up now.',1)}
+}
+function otpView(u,p){
+  $('#app').innerHTML=`<div class="card login"><h3>Two-factor code</h3><form id="of"><p class="mut">Enter the 6-digit code from your authenticator app, or one of your recovery codes.</p>
+   <label>Code<input id="lo" autocomplete="one-time-code" required></label><button class="pri">Sign in</button> <button type="button" class="sm" id="ob">Back</button></form></div>`;
+  $('#lo').focus();$('#ob').onclick=loginView;
+  $('#of').onsubmit=async e=>{e.preventDefault();try{finishLogin(await api('/login',{method:'POST',body:{username:u,password:p,otp:$('#lo').value}}),u)}catch(x){toast(x.message,1)}};
+}
+
+const tabs=[['pos','POS',1,pos],['till','Till',1,till],['stock','Stock',1,stockV],['dash','Dashboard',2,dash],['buy','Purchasing',2,buy],['ret','Returns',2,ret],['reports','Reports',2,reportsV],['contacts','Contacts',2,contacts],['users','Users',3,usersV],['audit','Audit',3,auditV],['acct','Account',1,acct]];
+function appView(){
+  $('#app').innerHTML=`<header><h1>ERP</h1><nav id="nav"></nav><span class="who">${esc(user)} · ${esc(role)}</span><button class="ghost" id="out">Sign out</button></header><main id="view"></main>`;
+  $('#nav').innerHTML=tabs.filter(t=>rank[role]>=t[2]).map(t=>`<button data-t="${t[0]}">${t[1]}</button>`).join('');
+  document.querySelectorAll('#nav button').forEach(b=>b.onclick=()=>show(b.dataset.t));
+  $('#out').onclick=()=>{api('/logout',{method:'POST'}).catch(()=>{});signOut()};
+  show('pos');
+}
+async function show(t){
+  document.querySelectorAll('#nav button').forEach(b=>b.classList.toggle('on',b.dataset.t===t));
+  try{await tabs.find(x=>x[0]===t)[3]()}catch(e){toast(e.message,1)}
+}
+
+/* ---------- POS ---------- */
+async function pos(){
+  const [p,inv,cu,tl]=await Promise.all([api('/products'),api('/inventory'),api('/customers'),api('/till/current').catch(()=>({open:false}))]);
+  prods=p;custs=cu;stock=Object.fromEntries(inv.map(i=>[i.id,i.on_hand]));
+  V().innerHTML=`<p class="mut" id="tillbar">${tl.open?'Till open since '+esc(tl.session.opened_at)+' (UTC)':'No till open. Open one on the Till tab to track cash.'}</p><div class="split"><div><input id="q" placeholder="Search name or SKU"><div id="grid" class="grid"></div></div>
+  <div class="card"><h3>Cart</h3><div id="cart"></div>
+  <label>Customer (optional)<select id="cust"><option value="">Walk-in</option>${custs.map(c=>`<option value="${c.id}">${esc(c.name)}</option>`).join('')}</select></label>
+  <label>Discount<input id="disc" type="number" min="0" step="0.01" value="0"></label>
+  <label>Payment<select id="pay"><option>cash</option><option>card</option><option>mobile</option></select></label>
+  <div class="total"><span>Total</span><b id="tot">0.00</b></div>
+  <button class="pri" id="chg">Charge</button><div id="rcpt"></div></div></div>`;
+  $('#q').oninput=drawGrid;
+  // Scanners type the code and press Enter: add by exact barcode/SKU, or the single visible match.
+  $('#q').onkeydown=e=>{if(e.key!=='Enter')return;const v=e.target.value.trim();if(!v)return;
+    const lv=v.toLowerCase(),act=prods.filter(p=>p.active);
+    const hit=act.find(p=>p.barcode===v||p.sku.toLowerCase()===lv)||(()=>{const f=act.filter(p=>(p.name+' '+p.sku+' '+(p.barcode||'')).toLowerCase().includes(lv));return f.length===1?f[0]:null})();
+    if(!hit)return toast('No product matches "'+v+'"',1);
+    addToCart(hit.id);e.target.value='';drawGrid();e.target.focus()};
+  $('#q').focus();$('#disc').oninput=drawCart;$('#chg').onclick=charge;drawGrid();drawCart();
+}
+function drawGrid(){
+  const q=$('#q').value.toLowerCase();
+  $('#grid').innerHTML=prods.filter(p=>p.active&&(p.name+' '+p.sku+' '+(p.barcode||'')).toLowerCase().includes(q)).map(p=>
+   `<button class="tile" data-id="${p.id}" ${stock[p.id]>0?'':'disabled'}><b>${esc(p.name)}</b><span>${money(p.price_cents)}</span><small>${stock[p.id]||0} in stock</small></button>`).join('')||'<p class="mut">No products</p>';
+  document.querySelectorAll('.tile').forEach(b=>b.onclick=()=>addToCart(+b.dataset.id));
+}
+function addToCart(id){
+  const c=cart.find(x=>x.id===id),n=(c?c.qty:0)+1;
+  if(n>(stock[id]||0))return toast('Not enough stock',1);
+  c?c.qty=n:cart.push({id,qty:1});drawCart();
+}
+function drawCart(){
+  const P=Object.fromEntries(prods.map(p=>[p.id,p]));let sub=0;
+  $('#cart').innerHTML=cart.map(c=>{const p=P[c.id];sub+=p.price_cents*c.qty;
+    return `<div class="row"><span>${esc(p.name)}</span><span><button class="sm" data-d="${c.id}">−</button> ${c.qty} <button class="sm" data-u="${c.id}">+</button></span><span>${money(p.price_cents*c.qty)}</span></div>`}).join('')||'<p class="mut">Cart is empty</p>';
+  $('#tot').textContent=money(Math.max(sub-cents($('#disc').value),0));
+  document.querySelectorAll('[data-u]').forEach(b=>b.onclick=()=>addToCart(+b.dataset.u));
+  document.querySelectorAll('[data-d]').forEach(b=>b.onclick=()=>{const c=cart.find(x=>x.id===+b.dataset.d);if(--c.qty<=0)cart=cart.filter(x=>x!==c);drawCart()});
+}
+async function charge(){
+  if(!cart.length)return toast('Cart is empty',1);
+  try{
+    const r=await api('/sales',{method:'POST',body:{customer_id:$('#cust').value?+$('#cust').value:null,payment_method:$('#pay').value,discount_cents:cents($('#disc').value),lines:cart.map(c=>({product_id:c.id,qty:c.qty}))}});
+    const P=Object.fromEntries(prods.map(p=>[p.id,p]));cart=[];await pos();
+    $('#rcpt').innerHTML=`<div class="rcpt"><b>Sale #${r.id}</b> · ${esc(r.payment_method)}${r.customer_id?' · '+esc(custs.find(c=>c.id===r.customer_id)?.name||''):''}<br>`+
+      r.lines.map(l=>`${esc(P[l.product_id]?.name||l.product_id)} × ${l.qty} — ${money(l.qty*l.unit_price_cents)}`).join('<br>')+
+      (r.discount_cents?`<br>Discount −${money(r.discount_cents)}`:'')+`<br><b>Total ${money(r.total_cents)}</b><br><button class="sm noprint" id="prt">Print receipt</button></div>`;$('#prt').onclick=()=>window.print();
+    toast('Sale recorded');
+  }catch(e){toast(e.message,1)}
+}
+
+/* ---------- Stock ---------- */
+async function stockV(){
+  const inv=await api('/inventory');
+  const pr=isMgr()?await api('/products'):[];
+  let h=`<div class="card"><table><tr><th>SKU</th><th>Product</th><th class="num">On hand</th><th class="num">Reorder at</th></tr>`+
+   inv.map(i=>`<tr class="${i.on_hand<=i.reorder_level?'low':''}"><td>${esc(i.sku)}</td><td>${esc(i.name)}</td><td class="num">${i.on_hand}</td><td class="num">${i.reorder_level}</td></tr>`).join('')+`</table></div>`;
+  if(isMgr())h+=`<div class="cols"><form class="card" id="pf"><h3>New product</h3>
+    <label>SKU<input id="p1" required></label><label>Name<input id="p2" required></label>
+    <label>Price<input id="p3" type="number" step="0.01" min="0" required></label>
+    <label>Reorder level<input id="p4" type="number" min="0" value="0"></label>
+    <label>Barcode (optional)<input id="p5"></label><button class="pri">Add product</button></form>
+    <form class="card" id="af"><h3>Adjust stock</h3>
+    <label>Product<select id="a1">${inv.map(i=>`<option value="${i.id}">${esc(i.name)}</option>`).join('')}</select></label>
+    <label>Quantity (negative to remove)<input id="a2" type="number" step="1" required></label>
+    <label>Note<input id="a3"></label><button class="pri">Apply</button></form>
+    <form class="card" id="ef"><h3>Edit product</h3>
+    <label>Product<select id="e1">${pr.map(p=>`<option value="${p.id}">${esc(p.name)}</option>`).join('')}</select></label>
+    <label>Name<input id="e2" required></label><label>Price<input id="e3" type="number" step="0.01" min="0" required></label>
+    <label>Reorder level<input id="e4" type="number" min="0"></label><label>Barcode (blank removes it)<input id="e5"></label>
+    <label><input id="e6" type="checkbox" style="width:auto"> Active (sellable)</label><button class="pri">Save changes</button></form></div>`;
+  V().innerHTML=h;
+  if(isMgr()){
+    $('#pf').onsubmit=async e=>{e.preventDefault();try{await api('/products',{method:'POST',body:{sku:$('#p1').value,name:$('#p2').value,price_cents:cents($('#p3').value),reorder_level:+$('#p4').value||0,barcode:$('#p5').value||null}});toast('Product added');stockV()}catch(x){toast(x.message,1)}};
+    const fillE=()=>{const p=pr.find(x=>x.id===+$('#e1').value);if(!p)return;$('#e2').value=p.name;$('#e3').value=(p.price_cents/100).toFixed(2);$('#e4').value=p.reorder_level;$('#e5').value=p.barcode||'';$('#e6').checked=p.active};
+    $('#e1').onchange=fillE;fillE();
+    $('#ef').onsubmit=async e=>{e.preventDefault();try{await api('/products/'+$('#e1').value,{method:'PATCH',body:{name:$('#e2').value,price_cents:cents($('#e3').value),reorder_level:+$('#e4').value||0,barcode:$('#e5').value,active:$('#e6').checked}});toast('Product updated');stockV()}catch(x){toast(x.message,1)}};
+    $('#af').onsubmit=async e=>{e.preventDefault();try{await api('/inventory/adjust',{method:'POST',body:{product_id:+$('#a1').value,qty:+$('#a2').value,note:$('#a3').value||null}});toast('Stock adjusted');stockV()}catch(x){toast(x.message,1)}};
+  }
+}
+
+/* ---------- Dashboard ---------- */
+async function dash(){
+  const [s,low]=await Promise.all([api('/reports/summary'),api('/inventory/low-stock')]);
+  const st=(l,v)=>`<div class="stat"><span>${l}</span><b>${v}</b></div>`;
+  V().innerHTML=`<div class="stats">${st('Sales today',s.sales_today)}${st('Net revenue today',money(s.net_revenue_today_cents))}${st('Net revenue total',money(s.net_revenue_total_cents))}
+   ${st('Refunds total',money(s.refunds_total_cents))}${st('Inventory value',money(s.inventory_value_cents))}${st('Low-stock items',s.low_stock_items)}${st('Open POs',s.open_purchase_orders)}</div>
+   <div class="cols"><div class="card"><h3>Top products</h3>${s.top_products.map(t=>`<div class="row"><span>${esc(t.name)}</span><span class="mut">${t.units} sold</span><b>${money(t.revenue_cents)}</b></div>`).join('')||'<p class="mut">No sales yet</p>'}</div>
+   <div class="card"><h3>Low stock</h3>${low.map(i=>`<div class="row"><span>${esc(i.name)}</span><b>${i.on_hand}</b></div>`).join('')||'<p class="mut">Nothing low</p>'}</div></div>`;
+}
+
+/* ---------- Purchasing ---------- */
+async function buy(){
+  const [sup,p,pos_]=await Promise.all([api('/suppliers'),api('/products'),api('/purchase-orders')]);
+  prods=p;const S=Object.fromEntries(sup.map(s=>[s.id,s.name]));
+  V().innerHTML=`<div class="cols"><form class="card" id="sf"><h3>New supplier</h3><label>Name<input id="s1" required></label><label>Email<input id="s2" type="email"></label><button class="pri">Add supplier</button></form>
+  <div class="card"><h3>New purchase order</h3><label>Supplier<select id="o1">${sup.map(s=>`<option value="${s.id}">${esc(s.name)}</option>`).join('')}</select></label>
+  <label>Product<select id="o2">${p.map(x=>`<option value="${x.id}">${esc(x.name)}</option>`).join('')}</select></label>
+  <label>Quantity<input id="o3" type="number" min="1" value="1"></label><label>Unit cost<input id="o4" type="number" min="0" step="0.01" value="0"></label>
+  <button class="sm" id="oadd" type="button">Add line</button><div id="olines"></div><button class="pri" id="osave">Create order</button></div></div>
+  <div class="card"><h3>Purchase orders</h3><table><tr><th>#</th><th>Supplier</th><th>Status</th><th></th></tr>${pos_.map(o=>`<tr><td>${o.id}</td><td>${esc(S[o.supplier_id]||o.supplier_id)}</td><td>${esc(o.status)}</td><td>${o.status==='open'?`<button class="sm" data-r="${o.id}">Receive</button>`:''}</td></tr>`).join('')}</table></div>`;
+  drawPo();
+  $('#sf').onsubmit=async e=>{e.preventDefault();try{await api('/suppliers',{method:'POST',body:{name:$('#s1').value,email:$('#s2').value||null}});toast('Supplier added');buy()}catch(x){toast(x.message,1)}};
+  $('#oadd').onclick=()=>{poLines.push({product_id:+$('#o2').value,qty:+$('#o3').value,unit_cost_cents:cents($('#o4').value)});drawPo()};
+  $('#osave').onclick=async()=>{try{await api('/purchase-orders',{method:'POST',body:{supplier_id:+$('#o1').value,lines:poLines}});poLines=[];toast('Order created');buy()}catch(x){toast(x.message,1)}};
+  document.querySelectorAll('[data-r]').forEach(b=>b.onclick=async()=>{try{await api('/purchase-orders/'+b.dataset.r+'/receive',{method:'POST'});toast('Received into stock');buy()}catch(x){toast(x.message,1)}});
+}
+function drawPo(){
+  const P=Object.fromEntries(prods.map(p=>[p.id,p.name]));
+  $('#olines').innerHTML=poLines.map(l=>`<div class="row"><span>${esc(P[l.product_id])} × ${l.qty}</span><span>${money(l.unit_cost_cents)}</span></div>`).join('');
+}
+
+/* ---------- Returns ---------- */
+async function ret(){
+  const sales=await api('/sales');
+  V().innerHTML=`<div class="card"><h3>Recent sales</h3><table><tr><th>#</th><th>Date</th><th class="num">Total</th><th></th></tr>${sales.map(s=>`<tr><td>${s.id}</td><td>${esc(s.created_at)}</td><td class="num">${money(s.total_cents)}</td><td><button class="sm" data-s="${s.id}">Return items</button></td></tr>`).join('')}</table></div><div id="rf"></div>`;
+  document.querySelectorAll('[data-s]').forEach(b=>b.onclick=()=>retForm(+b.dataset.s));
+}
+async function retForm(id){
+  const [s,p]=await Promise.all([api('/sales/'+id),api('/products')]);const P=Object.fromEntries(p.map(x=>[x.id,x.name]));
+  $('#rf').innerHTML=`<form class="card" id="rform"><h3>Return from sale #${id}</h3>`+
+   s.lines.map(l=>`<label>${esc(P[l.product_id]||l.product_id)} (sold ${l.qty})<input type="number" min="0" max="${l.qty}" value="0" data-p="${l.product_id}"></label>`).join('')+
+   `<label>Reason<input id="rr"></label><button class="pri">Refund</button></form>`;
+  $('#rform').onsubmit=async e=>{e.preventDefault();
+    const lines=[...document.querySelectorAll('[data-p]')].map(i=>({product_id:+i.dataset.p,qty:+i.value})).filter(l=>l.qty>0);
+    if(!lines.length)return toast('Enter a quantity to return',1);
+    try{const r=await api('/sales/'+id+'/returns',{method:'POST',body:{reason:$('#rr').value||null,lines}});toast('Refund '+money(r.refund_cents));$('#rf').innerHTML=''}catch(x){toast(x.message,1)}};
+}
+
+/* ---------- Till (cash drawer) ---------- */
+let lastZ=null;
+const varText=v=>v===0?'Balanced':v>0?'Over by '+money(v):'Short by '+money(-v);
+const varCls=v=>v===0?'bal':v>0?'over':'short';
+function sessRows(rows,showUser){
+  return `<table><tr><th>#</th>${showUser?'<th>Cashier</th>':''}<th>Opened</th><th>Closed</th><th class="num">Expected</th><th class="num">Counted</th><th class="num">Variance</th>${showUser?'<th></th>':''}</tr>`+
+   (rows.map(s=>`<tr><td>${s.id}</td>${showUser?`<td>${esc(s.username)}</td>`:''}<td>${esc(s.opened_at)}</td><td>${s.closed_at?esc(s.closed_at):'<span class="mut">open</span>'}</td>
+    <td class="num">${s.expected_cash_cents==null?'':money(s.expected_cash_cents)}</td><td class="num">${s.counted_cash_cents==null?'':money(s.counted_cash_cents)}</td>
+    <td class="num ${s.variance_cents==null?'':varCls(s.variance_cents)}">${s.variance_cents==null?'':varText(s.variance_cents)}</td>${showUser?`<td><button class="sm" data-sd="${s.id}">Details</button>${!s.closed_at&&s.username!==user?` <button class="sm" data-fc="${s.id}">Force close</button>`:''}</td>`:''}</tr>`).join('')||`<tr><td class="mut" colspan="9">No sessions yet</td></tr>`)+'</table>';
+}
+function zLines(t,s){
+  const ln=(l,v)=>`<div class="row"><span>${l}</span><span>${v}</span></div>`;
+  return ln('Opening float',money(s.opening_float_cents))+ln('Cash sales',money(t.cash_sales_cents))+ln('Cash refunds','−'+money(t.cash_refunds_cents))+
+    ln('Paid in',money(t.paid_in_cents))+ln('Paid out','−'+money(t.paid_out_cents))+ln('<b>Expected in drawer</b>','<b>'+money(t.expected_cash_cents)+'</b>')+
+    ln('Card sales (not in drawer)',money(t.card_sales_cents))+ln('Mobile sales (not in drawer)',money(t.mobile_sales_cents));
+}
+async function till(){
+  const [cur,mine]=await Promise.all([api('/till/current'),api('/till/mine')]);
+  const all=isMgr()?await api('/till/sessions'):[];
+  let h='';
+  if(lastZ){const z=lastZ;lastZ=null;
+    h+=`<div class="card"><h3>Till closed</h3>${zLines(z.totals,z.session)}<div class="row"><span>Counted</span><b>${money(z.session.counted_cash_cents)}</b></div>
+    <div class="total"><span>Result</span><b class="${varCls(z.session.variance_cents)}">${varText(z.session.variance_cents)}</b></div></div>`}
+  if(!cur.open){
+    h+=`<form class="card" id="tof" style="max-width:380px"><h3>Open till</h3><label>Opening float (cash already in the drawer)<input id="t1" type="number" step="0.01" min="0" value="0" required></label><button class="pri">Open till</button></form>`;
+  }else{
+    const t=cur.totals,s=cur.session,st=(l,v)=>`<div class="stat"><span>${l}</span><b>${v}</b></div>`;
+    h+=`<div class="stats">${st('Opened (UTC)',esc(s.opened_at.slice(11,16)))}${st('Sales on this till',t.sales_count)}${st('Cash sales',money(t.cash_sales_cents))}${st('Expected in drawer',money(t.expected_cash_cents))}</div>
+    <div class="cols"><div class="card"><h3>This till</h3>${zLines(t,s)}</div>
+    <form class="card" id="tmf"><h3>Cash in / out</h3><label>Direction<select id="m1"><option value="out">Paid out (e.g. petty cash)</option><option value="in">Paid in</option></select></label>
+     <label>Amount<input id="m2" type="number" step="0.01" min="0.01" required></label><label>Reason<input id="m3" required></label><button class="pri">Record</button></form>
+    <form class="card" id="tcf"><h3>Close till</h3><p class="mut">Count the cash in the drawer and enter the total.</p><label>Counted cash<input id="c1t" type="number" step="0.01" min="0" required></label>
+     <label>Note (optional)<input id="c2t"></label><button class="pri">Close and reconcile</button></form></div>`;
+  }
+  h+=`<div class="card"><h3>My recent sessions</h3>${sessRows(mine,false)}</div>`;
+  if(isMgr())h+=`<div class="card"><h3>All sessions</h3>${sessRows(all,true)}<div id="sdet"></div></div>`;
+  V().innerHTML=h;
+  if(!cur.open)$('#tof').onsubmit=async e=>{e.preventDefault();try{await api('/till/open',{method:'POST',body:{opening_float_cents:cents($('#t1').value)}});toast('Till opened');till()}catch(x){toast(x.message,1)}};
+  else{
+    $('#tmf').onsubmit=async e=>{e.preventDefault();try{await api('/till/movements',{method:'POST',body:{direction:$('#m1').value,amount_cents:cents($('#m2').value),reason:$('#m3').value}});toast('Recorded');till()}catch(x){toast(x.message,1)}};
+    $('#tcf').onsubmit=async e=>{e.preventDefault();try{lastZ=await api('/till/close',{method:'POST',body:{counted_cash_cents:cents($('#c1t').value),note:$('#c2t').value||null}});till()}catch(x){toast(x.message,1)}};
+  }
+  document.querySelectorAll('[data-fc]').forEach(b=>b.onclick=()=>{
+    $('#sdet').innerHTML=`<form id="fcf"><h3>Force-close session #${+b.dataset.fc}</h3><p class="mut">Count the cash in that drawer. This is recorded in the audit log.</p>
+     <label>Counted cash<input id="fc1" type="number" step="0.01" min="0" required></label><label>Reason<input id="fc2" required></label><button class="pri">Force close</button></form>`;
+    $('#fcf').onsubmit=async e=>{e.preventDefault();try{lastZ=await api('/till/sessions/'+b.dataset.fc+'/force-close',{method:'POST',body:{counted_cash_cents:cents($('#fc1').value),reason:$('#fc2').value}});till()}catch(x){toast(x.message,1)}}});
+  document.querySelectorAll('[data-sd]').forEach(b=>b.onclick=async()=>{try{const d=await api('/till/sessions/'+b.dataset.sd);
+    $('#sdet').innerHTML=`<h3>Session #${d.session.id} · ${esc(d.username)}</h3>${d.closed_by?`<p class="mut">Closed by ${esc(d.closed_by)}</p>`:''}${zLines(d.totals,d.session)}`+
+      (d.movements.map(m=>`<div class="row"><span>${m.amount_cents>0?'Paid in':'Paid out'}: ${esc(m.reason)} <span class="mut">(${esc(m.by)}, ${esc(m.at)})</span></span><b>${money(Math.abs(m.amount_cents))}</b></div>`).join('')||'<p class="mut">No cash in/out</p>')+
+      (d.session.note?`<p>Note: ${esc(d.session.note)}</p>`:'')}catch(x){toast(x.message,1)}});
+}
+
+/* ---------- Reports ---------- */
+const isoDay=d=>d.toISOString().slice(0,10);   // UTC days, same as the server
+async function download(path,name){
+  const r=await fetch(path,{headers:{Authorization:'Bearer '+token}});
+  if(!r.ok){const j=await r.json().catch(()=>({}));throw new Error(j.error||r.statusText)}
+  const url=URL.createObjectURL(await r.blob()),a=document.createElement('a');
+  a.href=url;a.download=name;document.body.append(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(url),1000);
+}
+async function reportsV(){
+  V().innerHTML=`<div class="card"><div class="cols"><label>From<input type="date" id="rf"></label><label>To<input type="date" id="rt"></label></div>
+   <div class="qk"><button class="sm" data-k="0">Today</button><button class="sm" data-k="6">Last 7 days</button><button class="sm" data-k="29">Last 30 days</button><button class="sm" data-k="m">This month</button>
+   <button class="sm" id="dls">Download sales CSV</button><button class="sm" id="dli">Download inventory CSV</button></div></div><div id="rep"></div>`;
+  const load=async()=>{
+    try{
+      const r=await api('/reports/range?from='+encodeURIComponent($('#rf').value)+'&to='+encodeURIComponent($('#rt').value));
+      $('#rf').value=r.from;$('#rt').value=r.to;draw(r)}catch(e){toast(e.message,1)}};
+  const set=(f,t)=>{$('#rf').value=f;$('#rt').value=t;load()};
+  document.querySelectorAll('[data-k]').forEach(b=>b.onclick=()=>{const today=isoDay(new Date()),k=b.dataset.k;
+    set(k==='m'?today.slice(0,8)+'01':isoDay(new Date(Date.now()-(+k)*864e5)),today)});
+  $('#rf').onchange=load;$('#rt').onchange=load;
+  $('#dls').onclick=()=>download('/reports/export/sales.csv?from='+$('#rf').value+'&to='+$('#rt').value,'sales_'+$('#rf').value+'_'+$('#rt').value+'.csv').catch(e=>toast(e.message,1));
+  $('#dli').onclick=()=>download('/reports/export/inventory.csv','inventory.csv').catch(e=>toast(e.message,1));
+  load();
+}
+function draw(r){
+  const t=r.totals,st=(l,v)=>`<div class="stat"><span>${l}</span><b>${v}</b></div>`;
+  const max=Math.max(1,...r.daily.map(d=>Math.abs(d.net_cents)));
+  const tbl=(head,rows)=>`<table><tr>${head.map(x=>`<th>${x}</th>`).join('')}</tr>${rows||'<tr><td class="mut" colspan="9">No data</td></tr>'}</table>`;
+  $('#rep').innerHTML=`<div class="stats">${st('Sales',t.sales)}${st('Net revenue',money(t.net_cents))}${st('Before discounts',money(t.gross_cents))}${st('Discounts',money(t.discount_cents))}${st('Refunds',money(t.refunds_cents))}${st('Units sold',t.units)}${st('Average sale',money(t.sales?Math.round(t.sales_total_cents/t.sales):0))}</div>
+  <div class="card"><h3>Net revenue by day</h3>${r.daily.map(d=>`<div class="row"><span class="dt">${esc(d.date)}</span><div class="bar"><i class="${d.net_cents<0?'neg':''}" style="width:${Math.round(Math.abs(d.net_cents)/max*100)}%"></i></div><span class="mut">${d.sales} sale${d.sales===1?'':'s'}${d.refunds_cents?` · refunds ${money(d.refunds_cents)}`:''}</span><b>${money(d.net_cents)}</b></div>`).join('')||'<p class="mut">No activity in this range</p>'}</div>
+  <div class="cols"><div class="card"><h3>By payment</h3>${tbl(['Method','Sales','Revenue'],r.by_payment.map(p=>`<tr><td>${esc(p.method)}</td><td>${p.sales}</td><td>${money(p.revenue_cents)}</td></tr>`).join(''))}</div>
+  <div class="card"><h3>By cashier</h3>${tbl(['Cashier','Sales','Revenue'],r.by_cashier.map(p=>`<tr><td>${esc(p.username)}</td><td>${p.sales}</td><td>${money(p.revenue_cents)}</td></tr>`).join(''))}</div></div>
+  <div class="card"><h3>Products sold <span class="mut">(revenue before discounts)</span></h3>${tbl(['SKU','Product','Units','Revenue'],r.by_product.map(p=>`<tr><td>${esc(p.sku)}</td><td>${esc(p.name)}</td><td>${p.units}</td><td>${money(p.revenue_cents)}</td></tr>`).join(''))}</div>
+  <p class="mut">Days are UTC. Sales count on the day sold; refunds on the day given.</p>`;
+}
+
+/* ---------- Contacts (customers & suppliers) ---------- */
+async function contacts(){
+  const [cu,su]=await Promise.all([api('/customers'),api('/suppliers')]);
+  V().innerHTML='<div id="c-customers"></div><div id="c-suppliers"></div>';
+  section('customers','Customers',cu);section('suppliers','Suppliers',su);
+}
+function section(kind,title,rows){
+  const box=$('#c-'+kind);let editing=null;
+  box.innerHTML=`<div class="card"><h3>${title} (${rows.length})</h3><input class="q" placeholder="Search name, email or phone">
+   <table><tr><th>Name</th><th>Email</th><th>Phone</th><th></th></tr><tbody></tbody></table><div class="hist"></div></div>
+   <form class="card cf"><h3 class="ft"></h3><label>Name<input class="f1" required></label><label>Email<input class="f2" type="email"></label><label>Phone<input class="f3"></label>
+   <button class="pri">Save</button> <button type="button" class="sm cancel">Cancel edit</button></form>`;
+  const q=box.querySelector('.q'),tb=box.querySelector('tbody'),f=box.querySelector('.cf'),hi=box.querySelector('.hist');
+  const one=title.slice(0,-1).toLowerCase();
+  const setForm=r=>{editing=r;f.querySelector('.ft').textContent=r?'Edit '+r.name:'Add '+one;
+    f.querySelector('.f1').value=r?r.name:'';f.querySelector('.f2').value=r?.email||'';f.querySelector('.f3').value=r?.phone||''};
+  const draw=()=>{const s=q.value.toLowerCase();
+    tb.innerHTML=rows.filter(r=>(r.name+' '+(r.email||'')+' '+(r.phone||'')).toLowerCase().includes(s)).map(r=>
+      `<tr><td>${esc(r.name)}</td><td>${esc(r.email||'')}</td><td>${esc(r.phone||'')}</td><td><button class="sm" data-e="${r.id}">Edit</button>${kind==='customers'?` <button class="sm" data-h="${r.id}">Purchases</button>`:''}</td></tr>`).join('')||'<tr><td colspan="4" class="mut">None</td></tr>';
+    tb.querySelectorAll('[data-e]').forEach(b=>b.onclick=()=>setForm(rows.find(r=>r.id===+b.dataset.e)));
+    tb.querySelectorAll('[data-h]').forEach(b=>b.onclick=async()=>{try{const s=await api('/customers/'+b.dataset.h+'/sales');
+      hi.innerHTML=`<p><b>Purchases</b> (${s.length})</p>`+(s.map(x=>`<div class="row"><span>Sale #${x.id} · ${esc(x.created_at)}</span><span>${esc(x.payment_method)}</span><b>${money(x.total_cents)}</b></div>`).join('')||'<p class="mut">No purchases yet</p>')}catch(e){toast(e.message,1)}})};
+  q.oninput=draw;box.querySelector('.cancel').onclick=()=>setForm(null);
+  f.onsubmit=async e=>{e.preventDefault();const g=c=>f.querySelector(c).value;
+    try{if(editing)await api(`/${kind}/${editing.id}`,{method:'PATCH',body:{name:g('.f1'),email:g('.f2'),phone:g('.f3')}});
+        else await api(`/${kind}`,{method:'POST',body:{name:g('.f1'),email:g('.f2')||null,phone:g('.f3')||null}});
+      toast('Saved');contacts()}catch(x){toast(x.message,1)}};
+  setForm(null);draw();
+}
+
+/* ---------- Audit log (admin) ---------- */
+const AUDIT_ACTIONS=['login','login.failed','product.create','product.update','stock.adjust','po.create','po.receive','sale.return','user.create','user.deactivate','user.activate','user.password_change','user.password_change_failed','user.password_reset','till.open','till.movement','till.close','till.force_close'];
+async function auditV(){
+  V().innerHTML=`<div class="card"><div class="cols"><label>From<input type="date" id="au1"></label><label>To<input type="date" id="au2"></label>
+   <label>Action<select id="au3"><option value="">All actions</option>${AUDIT_ACTIONS.map(a=>`<option>${a}</option>`).join('')}</select></label>
+   <label>User<input id="au4" placeholder="exact username"></label></div><button class="sm" id="au5">Search</button></div>
+   <div class="card"><table><tr><th>When (UTC)</th><th>User</th><th>Action</th><th>Item</th><th>Details</th></tr><tbody id="aut"></tbody></table><button class="sm" id="aum" hidden>Load more</button></div>`;
+  let before=null;
+  const det=d=>d&&typeof d==='object'?Object.entries(d).map(([k,v])=>k+': '+(v&&typeof v==='object'?JSON.stringify(v):v)).join(' · '):String(d);
+  const load=async append=>{
+    const p=new URLSearchParams();[['from','#au1'],['to','#au2'],['action','#au3'],['username','#au4']].forEach(([k,s])=>{if($(s).value.trim())p.set(k,$(s).value.trim())});
+    if(append&&before)p.set('before',before);p.set('limit','50');
+    try{const r=await api('/audit?'+p);before=r.next_before;
+      const rows=r.entries.map(e=>`<tr><td class="mut">${esc(e.at)}</td><td>${esc(e.username||'—')}</td><td>${esc(e.action)}</td><td>${esc(e.entity)}${e.entity_id!=null?' #'+e.entity_id:''}</td><td>${esc(det(e.details))}</td></tr>`).join('');
+      $('#aut').innerHTML=(append?$('#aut').innerHTML:'')+(rows||(append?'':'<tr><td colspan="5" class="mut">No entries</td></tr>'));$('#aum').hidden=!before}
+    catch(x){toast(x.message,1)}};
+  $('#au5').onclick=()=>load(false);$('#aum').onclick=()=>load(true);load(false);
+}
+
+/* ---------- Users & account ---------- */
+async function usersV(){
+  const us=await api('/users');
+  V().innerHTML=`<div class="card"><table><tr><th>User</th><th>Role</th><th>Status</th><th>2FA</th><th></th></tr>${us.map(u=>`<tr><td>${esc(u.username)}</td><td>${esc(u.role)}</td><td>${u.active?'active':'disabled'}</td><td>${u.mfa_enabled?'on'+(u.username===user?'':` <button class="sm" data-mr="${u.id}">Reset</button>`):'off'}</td><td>${u.username===user?'<span class="mut">you</span>':`<button class="sm" data-uid="${u.id}" data-on="${u.active?1:0}">${u.active?'Deactivate':'Activate'}</button>`}</td></tr>`).join('')}</table></div>
+  <div class="cols"><form class="card" id="uf"><h3>New user</h3>
+   <label>Username<input id="u1" required></label><label>Password (10+ characters)<input id="u2" type="password" minlength="10" required></label>
+   <label>Role<select id="u3"><option>cashier</option><option>manager</option><option>admin</option></select></label><button class="pri">Create user</button></form>
+  <form class="card" id="rf2"><h3>Reset another user's password</h3><label>User<select id="r1">${us.filter(u=>u.username!==user).map(u=>`<option value="${u.id}">${esc(u.username)}</option>`).join('')}</select></label>
+   <label>New password (10+ characters)<input id="r2" type="password" minlength="10" required></label><button class="pri">Reset password</button></form></div>`;
+  $('#uf').onsubmit=async e=>{e.preventDefault();try{await api('/users',{method:'POST',body:{username:$('#u1').value,password:$('#u2').value,role:$('#u3').value}});toast('User created');usersV()}catch(x){toast(x.message,1)}};
+  $('#rf2').onsubmit=async e=>{e.preventDefault();try{await api('/users/'+$('#r1').value+'/password',{method:'POST',body:{password:$('#r2').value}});toast('Password reset; their sessions were ended');$('#r2').value=''}catch(x){toast(x.message,1)}};
+  document.querySelectorAll('[data-mr]').forEach(b=>b.onclick=async()=>{try{await api('/users/'+b.dataset.mr+'/mfa/reset',{method:'POST'});toast('Two-factor reset; their sessions were ended');usersV()}catch(x){toast(x.message,1)}});
+  document.querySelectorAll('[data-uid]').forEach(b=>b.onclick=async()=>{try{await api('/users/'+b.dataset.uid+(b.dataset.on==='1'?'/deactivate':'/activate'),{method:'POST'});usersV()}catch(x){toast(x.message,1)}});
+}
+async function acct(){
+  const me=await api('/me');
+  V().innerHTML=`<form class="card" id="cf" style="max-width:380px"><h3>Change password</h3>
+   <label>Current password<input id="c1" type="password" required></label><label>New password (10+ characters)<input id="c2" type="password" minlength="10" required></label>
+   <button class="pri">Change password</button></form><div class="card" id="mfa" style="max-width:560px"></div>`;
+  $('#cf').onsubmit=async e=>{e.preventDefault();try{await api('/me/password',{method:'POST',body:{current:$('#c1').value,new:$('#c2').value}});toast('Password changed. Please sign in again.');signOut()}catch(x){toast(x.message,1)}};
+  const box=$('#mfa');
+  if(me.mfa_enabled){
+    box.innerHTML=`<h3>Two-factor authentication</h3><p class="bal">On. Signing in needs a code from your authenticator app.</p>
+     <form id="mdf"><label>Password<input id="md1" type="password" required></label><label>Code (or a recovery code)<input id="md2" required></label><button class="sm">Turn off two-factor</button></form>`;
+    $('#mdf').onsubmit=async e=>{e.preventDefault();try{await api('/me/mfa/disable',{method:'POST',body:{password:$('#md1').value,code:$('#md2').value}});toast('Two-factor turned off');acct()}catch(x){toast(x.message,1)}};
+    return;
+  }
+  box.innerHTML=`<h3>Two-factor authentication</h3>${me.mfa_setup_required?'<p class="short">Required for your role: set it up to continue.</p>':'<p class="mut">Adds a code from your phone to every sign-in.</p>'}<button class="pri" id="ms" style="max-width:280px">Set up two-factor</button>`;
+  $('#ms').onclick=async()=>{try{
+    const s=await api('/me/mfa/setup',{method:'POST'});
+    box.innerHTML=`<h3>Set up two-factor</h3><ol><li>In your authenticator app (Google Authenticator, Authy, 1Password, ...) add an account and choose <b>enter a setup key</b>.</li>
+     <li>Account: <b>${esc(user)}</b>. Key: <code id="mk" style="user-select:all;word-break:break-all">${esc(s.secret)}</code></li><li>Type the 6-digit code the app shows:</li></ol>
+     <form id="mef"><label>Code<input id="me1" inputmode="numeric" autocomplete="one-time-code" required></label><button class="pri" style="max-width:280px">Turn on</button></form>
+     <p class="mut">Apps that can open links also accept: <span style="word-break:break-all">${esc(s.otpauth_uri)}</span></p>`;
+    $('#me1').focus();
+    $('#mef').onsubmit=async e=>{e.preventDefault();try{
+      const r=await api('/me/mfa/enable',{method:'POST',body:{code:$('#me1').value}});
+      box.innerHTML=`<h3>Two-factor is on</h3><p class="short"><b>Save these recovery codes now.</b> Each works once if you lose your phone. They are not shown again.</p>
+       <pre id="rcodes" style="user-select:all">${r.recovery_codes.map(esc).join('\n')}</pre><button class="sm" id="mdone">I have saved them</button>`;
+      $('#mdone').onclick=acct}catch(x){toast(x.message,1)}};
+  }catch(x){toast(x.message,1)}};
+}
+
+token?appView():loginView();
+</script></body></html>

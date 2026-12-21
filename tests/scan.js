@@ -1,0 +1,35 @@
+const {JSDOM}=require('jsdom');const sleep=ms=>new Promise(r=>setTimeout(r,ms));
+(async()=>{
+  const html=await (await fetch('http://127.0.0.1:3000/')).text();
+  const dom=new JSDOM(html,{runScripts:'dangerously',url:'http://127.0.0.1:3000/',beforeParse(w){w.fetch=(u,o)=>fetch(new URL(u,'http://127.0.0.1:3000'),o)}});
+  const w=dom.window,d=w.document,$=s=>d.querySelector(s);const errs=[];w.addEventListener('error',e=>errs.push(e.message));
+  const ok=(c,m)=>console.log((c?'PASS ':'FAIL ')+m);const toasts=()=>[...d.querySelectorAll('.toast')].map(t=>t.textContent);
+  const type=(v)=>{$('#q').value=v;$('#q').dispatchEvent(new w.Event('input'));};
+  const enter=()=>$('#q').dispatchEvent(new w.KeyboardEvent('keydown',{key:'Enter'}));
+  $('#lu').value='admin';$('#lp').value='adminpass123';$('#lf').requestSubmit();await sleep(800);
+  type('5449000000996');enter();await sleep(50);
+  ok($('#cart').textContent.includes('Cola')&&$('#q').value==='','scan barcode + Enter -> Cola in cart, box cleared');
+  type('5449000000996');enter();await sleep(50);
+  ok($('#tot').textContent==='3.00','scan again -> qty 2, total 3.00');
+  type('chip');enter();await sleep(50);
+  ok($('#cart').textContent.includes('Chips'),'Enter on a single visible match adds it');
+  type('c');enter();await sleep(50);
+  ok(toasts().some(t=>t.startsWith('No product matches')),'ambiguous/unknown text is refused, not guessed');
+  type('CHIP');enter();await sleep(50);
+  console.log('   cart now:',[...d.querySelectorAll('#cart .row')].map(r=>r.textContent.replace(/\s+/g,' ')).join(' | '),'total',$('#tot').textContent);
+  ok($('#tot').textContent==='8.00','exact SKU (case-insensitive) adds Chips again -> Cola 2x1.50 + Chips 2x2.50 = 8.00');
+  type('5449');await sleep(20);
+  ok(d.querySelectorAll('.tile').length===1,'barcode digits also filter the tile grid');
+  // edit form
+  d.querySelector('[data-t=stock]').click();await sleep(600);
+  ok($('#e1')&&$('#e5').value==='5449000000996'||$('#e2').value.length>0,'edit form prefilled for first product');
+  const opt=[...$('#e1').options].find(o=>o.text==='Chips');$('#e1').value=opt.value;$('#e1').dispatchEvent(new w.Event('change'));
+  ok($('#e2').value==='Chips'&&$('#e3').value==='2.50'&&$('#e5').value==='','selecting a product prefills its values');
+  $('#e5').value='7777';$('#e3').value='2.75';$('#ef').requestSubmit();await sleep(700);
+  ok(toasts().includes('Product updated'),'saved via Edit product');
+  d.querySelector('[data-t=pos]').click();await sleep(600);
+  type('7777');enter();await sleep(50);
+  console.log('   cart now:',[...d.querySelectorAll('#cart .row')].map(r=>r.textContent.replace(/\s+/g,' ')).join(' | '),'total',$('#tot').textContent);
+  ok($('#tot').textContent==='11.25','new barcode adds Chips at NEW price 2.75 (cart kept across tabs: 3.00 + 3x2.75 = 11.25)');
+  console.log('JS errors:',errs.length?errs:'none');w.close();
+})();

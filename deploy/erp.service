@@ -1,0 +1,38 @@
+# /etc/systemd/system/erp.service
+[Unit]
+Description=ERP (Rust)
+After=network-online.target postgresql.service
+Wants=network-online.target
+
+[Service]
+User=erp
+Group=erp
+EnvironmentFile=/etc/erp/erp.env
+# Apply schema migrations as the schema-owner role (MIGRATE_DATABASE_URL); the app itself runs as the restricted role.
+ExecStartPre=/usr/local/bin/erp migrate
+ExecStart=/usr/local/bin/erp
+Restart=on-failure
+RestartSec=3
+
+# Sandboxing: the app needs the network and nothing else.
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+RestrictNamespaces=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+SystemCallArchitectures=native
+CapabilityBoundingSet=
+UMask=0077
+
+[Install]
+WantedBy=multi-user.target

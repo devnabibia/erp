@@ -1,0 +1,11 @@
+C:\Users\nange\Downloads\erp-rs (1)\erp\target\release\build\socket2/df6aab5c79a4b632\out\socket2-df6aab5c79a4b632.d: C:\Users\nange\.cargo\registry\src\index.crates.io-1949cf8c6b5b557f\socket2-0.6.7\src\lib.rs C:\Users\nange\.cargo\registry\src\index.crates.io-1949cf8c6b5b557f\socket2-0.6.7\src\sockaddr.rs C:\Users\nange\.cargo\registry\src\index.crates.io-1949cf8c6b5b557f\socket2-0.6.7\src\socket.rs C:\Users\nange\.cargo\registry\src\index.crates.io-1949cf8c6b5b557f\socket2-0.6.7\src\sockref.rs C:\Users\nange\.cargo\registry\src\index.crates.io-1949cf8c6b5b557f\socket2-0.6.7\src\sys\windows.rs
+
+C:\Users\nange\Downloads\erp-rs (1)\erp\target\release\build\socket2/df6aab5c79a4b632\out\libsocket2-df6aab5c79a4b632.rlib: C:\Users\nange\.cargo\registry\src\index.crates.io-1949cf8c6b5b557f\socket2-0.6.7\src\lib.rs C:\Users\nange\.cargo\registry\src\index.crates.io-1949cf8c6b5b557f\socket2-0.6.7\src\sockaddr.rs C:\Users\nange\.cargo\registry\src\index.crates.io-1949cf8c6b5b557f\socket2-0.6.7\src\socket.rs C:\Users\nange\.cargo\registry\src\index.crates.io-1949cf8c6b5b557f\socket2-0.6.7\src\sockref.rs C:\Users\nange\.cargo\registry\src\index.crates.io-1949cf8c6b5b557f\socket2-0.6.7\src\sys\windows.rs
+
+C:\Users\nange\Downloads\erp-rs (1)\erp\target\release\build\socket2/df6aab5c79a4b632\out\libsocket2-df6aab5c79a4b632.rmeta: C:\Users\nange\.cargo\registry\src\index.crates.io-1949cf8c6b5b557f\socket2-0.6.7\src\lib.rs C:\Users\nange\.cargo\registry\src\index.crates.io-1949cf8c6b5b557f\socket2-0.6.7\src\sockaddr.rs C:\Users\nange\.cargo\registry\src\index.crates.io-1949cf8c6b5b557f\socket2-0.6.7\src\socket.rs C:\Users\nange\.cargo\registry\src\index.crates.io-1949cf8c6b5b557f\socket2-0.6.7\src\sockref.rs C:\Users\nange\.cargo\registry\src\index.crates.io-1949cf8c6b5b557f\socket2-0.6.7\src\sys\windows.rs
+
+C:\Users\nange\.cargo\registry\src\index.crates.io-1949cf8c6b5b557f\socket2-0.6.7\src\lib.rs:
+C:\Users\nange\.cargo\registry\src\index.crates.io-1949cf8c6b5b557f\socket2-0.6.7\src\sockaddr.rs:
+C:\Users\nange\.cargo\registry\src\index.crates.io-1949cf8c6b5b557f\socket2-0.6.7\src\socket.rs:
+C:\Users\nange\.cargo\registry\src\index.crates.io-1949cf8c6b5b557f\socket2-0.6.7\src\sockref.rs:
+C:\Users\nange\.cargo\registry\src\index.crates.io-1949cf8c6b5b557f\socket2-0.6.7\src\sys\windows.rs:

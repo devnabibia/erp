@@ -1,0 +1,125 @@
+mod audit;
+mod auth;
+mod db;
+mod error;
+mod inventory;
+mod masters;
+mod mfa;
+mod pos;
+mod purchasing;
+mod reports;
+mod returns;
+mod security;
+mod till;
+mod totp;
+
+use auth::Role;
+use axum::{extract::DefaultBodyLimit, middleware::{from_fn, from_fn_with_state}, routing::{get, patch, post}, Router};
+
+#[tokio::main]
+async fn main() -> anyhow::Result<()> {
+    if std::env::args().nth(1).as_deref() == Some("migrate") {
+        let url = std::env::var("MIGRATE_DATABASE_URL").or_else(|_| std::env::var("DATABASE_URL"))
+            .map_err(|_| anyhow::anyhow!("set MIGRATE_DATABASE_URL (or DATABASE_URL) for `erp migrate`"))?;
+        db::migrate_only(&url).await?;
+        println!("migrations are up to date");
+        return Ok(());
+    }
+    let default_url = "postgres://erp:erp@localhost/erp";
+    let url = std::env::var("DATABASE_URL").unwrap_or_else(|_| default_url.into());
+    let migrate_url = std::env::var("MIGRATE_DATABASE_URL").ok();
+    if url == default_url {
+        eprintln!("warning: using the built-in development DATABASE_URL (erp:erp); set DATABASE_URL to a real, strong credential");
+    }
+    if migrate_url.is_none() {
+        eprintln!("note: MIGRATE_DATABASE_URL is not set, so the app runs migrations with, and holds, schema-owner rights; see README \"Database roles\"");
+    }
+    let pool = db::connect(&url, migrate_url.as_deref()).await?;
+    auth::init_dummy_hash();
+    auth::bootstrap_admin(&pool).await?;
+
+    let guard = |role: Role| from_fn_with_state((pool.clone(), role), auth::require);
+
+    // Any signed-in user (cashier and up): POS counter work.
+    let staff = Router::new()
+        .route("/me", get(auth::me))
+        .route("/logout", post(auth::logout))
+        .route("/me/password", post(auth::change_password))
+        .route("/me/mfa/setup", post(mfa::setup))
+        .route("/me/mfa/enable", post(mfa::enable))
+        .route("/me/mfa/disable", post(mfa::disable))
+        .route("/products", get(masters::list_products))
+        .route("/products/:id", get(masters::get_product))
+        .route("/products/by-barcode/:code", get(masters::by_barcode))
+        .route("/customers", post(masters::create_customer).get(masters::list_customers))
+        .route("/inventory", get(inventory::stock_levels))
+        .route("/sales", post(pos::checkout))
+        .route("/till/open", post(till::open))
+        .route("/till/current", get(till::current))
+        .route("/till/movements", post(till::movement))
+        .route("/till/close", post(till::close))
+        .route("/till/mine", get(till::mine))
+        .route("/sales/:id", get(pos::get_one))
+        .route_layer(guard(Role::Cashier));
+
+    // Managers: catalogue, purchasing, stock control, reporting.
+    let manager = Router::new()
+        .route("/products", post(masters::create_product))
+        .route("/products/:id", patch(masters::patch_product))
+        .route("/suppliers", post(masters::create_supplier).get(masters::list_suppliers))
+        .route("/suppliers/:id", patch(masters::patch_supplier))
+        .route("/customers/:id", patch(masters::patch_customer))
+        .route("/customers/:id/sales", get(pos::list_by_customer))
+        .route("/inventory/low-stock", get(inventory::low_stock))
+        .route("/inventory/adjust", post(inventory::adjust))
+        .route("/purchase-orders", post(purchasing::create).get(purchasing::list))
+        .route("/purchase-orders/:id", get(purchasing::get_one))
+        .route("/purchase-orders/:id/receive", post(purchasing::receive))
+        .route("/sales", get(pos::list))
+        .route("/sales/:id/returns", post(returns::create).get(returns::list_for_sale))
+        .route("/reports/summary", get(reports::summary))
+        .route("/till/sessions", get(till::all))
+        .route("/till/sessions/:id", get(till::detail))
+        .route("/till/sessions/:id/force-close", post(till::force_close))
+        .route("/reports/range", get(reports::range))
+        .route("/reports/export/sales.csv", get(reports::sales_csv))
+        .route("/reports/export/inventory.csv", get(reports::inventory_csv))
+        .route_layer(guard(Role::Manager));
+
+    // Admins: user management.
+    let admin = Router::new()
+        .route("/users", post(auth::create_user).get(auth::list_users))
+        .route("/users/:id/deactivate", post(auth::deactivate_user))
+        .route("/users/:id/activate", post(auth::activate_user))
+        .route("/users/:id/password", post(auth::reset_password))
+        .route("/users/:id/mfa/reset", post(mfa::admin_reset))
+        .route("/audit", get(audit::list))
+        .route_layer(guard(Role::Admin));
+
+    let app = Router::new()
+        .route("/", get(|| async { axum::response::Html(security::INDEX_HTML) }))
+        .route("/health", get(|| async { "ok" }))
+        .route("/login", post(auth::login))
+        .merge(staff)
+        .merge(manager)
+        .merge(admin)
+        .layer(DefaultBodyLimit::max(256 * 1024))
+        .layer(from_fn(security::headers))
+        .with_state(pool.clone());
+
+    // Expired sessions are useless; delete them hourly so the table stays small.
+    let cleanup_db = pool.clone();
+    tokio::spawn(async move {
+        loop {
+            let _ = sqlx::query("DELETE FROM sessions WHERE expires_at < now() OR last_seen < now() - make_interval(secs => $1)")
+                .bind(mfa::idle_secs() as f64).execute(&cleanup_db).await;
+            tokio::time::sleep(std::time::Duration::from_secs(3600)).await;
+        }
+    });
+
+    let addr = std::env::var("BIND").unwrap_or_else(|_| "0.0.0.0:3000".into());
+    let listener = tokio::net::TcpListener::bind(&addr).await?;
+    println!("ERP listening on http://{addr}");
+    axum::serve(listener, app.into_make_service_with_connect_info::<std::net::SocketAddr>()).await?;
+    Ok(())
+}

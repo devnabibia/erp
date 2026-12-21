@@ -1,0 +1,90 @@
+//! Sales returns: restock returned items and compute the refund.
+//! Refund per line = unit price * qty, scaled by (total / subtotal) so a sale-level discount is shared proportionally.
+use crate::{audit, auth::AuthUser, db::Db, error::{AppError, Result}};
+use axum::{extract::{Path, State}, Extension, Json};
+use serde::{Deserialize, Serialize};
+use serde_json::json;
+use sqlx::FromRow;
+
+#[derive(Deserialize)]
+pub struct NewReturn { reason: Option<String>, lines: Vec<RetLine> }
+#[derive(Deserialize)]
+pub struct RetLine { product_id: i64, qty: i64 }
+
+#[derive(Serialize, FromRow)]
+pub struct Ret { id: i64, sale_id: i64, user_id: Option<i64>, refund_cents: i64, reason: Option<String>, created_at: String }
+#[derive(Serialize, FromRow)]
+pub struct RetLineOut { product_id: i64, qty: i64, refund_cents: i64 }
+#[derive(Serialize)]
+pub struct ReturnDetail { #[serde(flatten)] ret: Ret, lines: Vec<RetLineOut> }
+
+const RET_COLS: &str = "id, sale_id, user_id, refund_cents, reason, created_at";
+
+async fn load(db: &Db, id: i64) -> Result<ReturnDetail> {
+    let ret = sqlx::query_as::<_, Ret>(&format!("SELECT {RET_COLS} FROM sale_returns WHERE id=$1"))
+        .bind(id).fetch_one(db).await?;
+    let lines = sqlx::query_as::<_, RetLineOut>("SELECT product_id, qty, refund_cents FROM sale_return_lines WHERE return_id=$1")
+        .bind(id).fetch_all(db).await?;
+    Ok(ReturnDetail { ret, lines })
+}
+
+pub async fn create(
+    State(db): State<Db>, Extension(user): Extension<AuthUser>,
+    Path(sale_id): Path<i64>, Json(req): Json<NewReturn>,
+) -> Result<Json<ReturnDetail>> {
+    if req.lines.is_empty() || req.lines.iter().any(|l| l.qty <= 0) {
+        return Err(AppError::BadRequest("return needs lines with qty > 0".into()));
+    }
+    let mut tx = db.begin().await?;
+    let (subtotal, total, method): (i64, i64, String) =
+        sqlx::query_as("SELECT subtotal_cents, total_cents, payment_method FROM sales WHERE id=$1 FOR UPDATE")
+            .bind(sale_id).fetch_one(&mut *tx).await?;
+    // Cash refunds come out of the refunding user's open till.
+    let session_id = crate::till::open_session_id_shared(&mut tx, user.id).await?;
+    if session_id.is_none() && method == "cash" && crate::till::required() {
+        return Err(AppError::Conflict("open your till before giving a cash refund".into()));
+    }
+    let ret_id: i64 = sqlx::query_scalar(
+        "INSERT INTO sale_returns (sale_id, user_id, session_id, refund_cents, reason) VALUES ($1,$2,$3,0,$4) RETURNING id")
+        .bind(sale_id).bind(user.id).bind(session_id).bind(&req.reason).fetch_one(&mut *tx).await?;
+
+    let mut refund_total = 0i64;
+    for l in &req.lines {
+        let (sold, price): (i64, i64) = sqlx::query_as(
+            "SELECT COALESCE(SUM(qty),0)::BIGINT, COALESCE(MAX(unit_price_cents),0)::BIGINT FROM sale_lines WHERE sale_id=$1 AND product_id=$2")
+            .bind(sale_id).bind(l.product_id).fetch_one(&mut *tx).await?;
+        if sold == 0 {
+            return Err(AppError::BadRequest(format!("product {} was not on this sale", l.product_id)));
+        }
+        // Includes earlier lines of this same request, which are already inserted.
+        let returned: i64 = sqlx::query_scalar(
+            "SELECT COALESCE(SUM(rl.qty),0)::BIGINT FROM sale_return_lines rl JOIN sale_returns r ON r.id=rl.return_id \
+             WHERE r.sale_id=$1 AND rl.product_id=$2")
+            .bind(sale_id).bind(l.product_id).fetch_one(&mut *tx).await?;
+        if l.qty > sold - returned {
+            return Err(AppError::Conflict(format!(
+                "product {}: only {} left to return (sold {sold}, already returned {returned})",
+                l.product_id, sold - returned)));
+        }
+        let refund = if subtotal > 0 { price * l.qty * total / subtotal } else { 0 };
+        sqlx::query("INSERT INTO sale_return_lines (return_id, product_id, qty, refund_cents) VALUES ($1,$2,$3,$4)")
+            .bind(ret_id).bind(l.product_id).bind(l.qty).bind(refund).execute(&mut *tx).await?;
+        sqlx::query("INSERT INTO stock_movements (product_id, qty, kind, ref_id) VALUES ($1,$2, 'return', $3)")
+            .bind(l.product_id).bind(l.qty).bind(ret_id).execute(&mut *tx).await?;
+        refund_total += refund;
+    }
+    sqlx::query("UPDATE sale_returns SET refund_cents=$1 WHERE id=$2")
+        .bind(refund_total).bind(ret_id).execute(&mut *tx).await?;
+    audit::log(&mut tx, Some(&user), "sale.return", "sale_return", Some(ret_id), json!({
+        "sale_id": sale_id, "refund_cents": refund_total, "reason": req.reason, "payment_method": method,
+        "lines": req.lines.iter().map(|l| json!({"product_id": l.product_id, "qty": l.qty})).collect::<Vec<_>>(),
+    })).await?;
+    tx.commit().await?;
+    Ok(Json(load(&db, ret_id).await?))
+}
+
+pub async fn list_for_sale(State(db): State<Db>, Path(sale_id): Path<i64>) -> Result<Json<Vec<Ret>>> {
+    let rows = sqlx::query_as::<_, Ret>(&format!("SELECT {RET_COLS} FROM sale_returns WHERE sale_id=$1 ORDER BY id"))
+        .bind(sale_id).fetch_all(&db).await?;
+    Ok(Json(rows))
+}

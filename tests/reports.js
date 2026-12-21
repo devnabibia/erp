@@ -1,0 +1,35 @@
+const {JSDOM,VirtualConsole}=require('jsdom');const sleep=ms=>new Promise(r=>setTimeout(r,ms));
+(async()=>{
+  const html=await (await fetch('http://127.0.0.1:3000/')).text();
+  const dom=new JSDOM(html,{runScripts:'dangerously',url:'http://127.0.0.1:3000/',virtualConsole:new VirtualConsole(),
+    beforeParse(w){w.fetch=(u,o)=>fetch(new URL(u,'http://127.0.0.1:3000'),o)}});
+  const w=dom.window,d=w.document,$=s=>d.querySelector(s);const errs=[];w.addEventListener('error',e=>errs.push(e.message));
+  const blobs=[];w.URL.createObjectURL=b=>{blobs.push(b);return 'blob:x'};w.URL.revokeObjectURL=()=>{};
+  const ok=(c,m)=>console.log((c?'PASS ':'FAIL ')+m);const toasts=()=>[...d.querySelectorAll('.toast')].map(t=>t.textContent);
+  const stat=l=>[...d.querySelectorAll('.stat')].find(s=>s.textContent.startsWith(l))?.querySelector('b').textContent;
+  const range=async(f,t)=>{$('#rf').value=f;$('#rt').value=t;$('#rt').dispatchEvent(new w.Event('change'));await sleep(600)};
+  $('#lu').value='admin';$('#lp').value='adminpass123';$('#lf').requestSubmit();await sleep(800);
+  d.querySelector('[data-t=reports]').click();await sleep(700);
+  ok($('#rf').value&&$('#rt').value&&stat('Sales')==='3','opens on last 30 days: 3 sales, range filled in ('+$('#rf').value+' .. '+$('#rt').value+')');
+  await range('2026-12-01','2026-12-31');
+  ok(stat('Sales')==='3'&&stat('Net revenue')==='14.32'&&stat('Refunds')==='2.18'&&stat('Discounts')==='0.50'&&stat('Units sold')==='8','December: 3 sales, net 14.32, refunds 2.18, discounts 0.50, 8 units');
+  ok(stat('Average sale')==='5.50','average sale 5.50 (16.50 / 3)');
+  ok(d.querySelectorAll('#rep .bar').length===4&&d.querySelectorAll('.bar i.neg').length===1,'daily chart: 4 days, the refund-only day drawn as negative');
+  ok($('#rep').textContent.includes('<i>Chips</i>')&&!$('#rep table i'),'product names shown escaped');
+  ok($('#rep').textContent.includes('cash1'),'by-cashier table lists cash1');
+  await range('2026-12-14','2026-12-18');
+  ok(stat('Sales')==='0'&&$('#rep').textContent.includes('No activity'),'empty range shows "No activity"');
+  d.querySelector('[data-k="0"]').click();await sleep(600);
+  ok($('#rf').value===$('#rt').value&&stat('Sales')==='1'&&stat('Net revenue')==='10.00','Today button: one sale, 10.00');
+  $('#rf').value='2026-12-20';$('#rt').value='2026-12-01';$('#rt').dispatchEvent(new w.Event('change'));await sleep(500);
+  ok(toasts().some(t=>t.includes("'from' must not be after 'to'")),'reversed range shows the server error');
+  await range('2026-12-01','2026-12-31');
+  $('#dls').click();await sleep(700);
+  const bytes=blobs.length?new Uint8Array(await blobs[0].arrayBuffer()):new Uint8Array();const txt=blobs.length?await blobs[0].text():'';
+  console.log('   first bytes:',[...bytes.slice(0,3)].map(b=>b.toString(16)).join(' '),'| first line:',JSON.stringify(txt.split('\n')[0]),'| lines:',txt.split('\n').filter(Boolean).length);
+  ok(bytes[0]===0xef&&bytes[1]===0xbb&&bytes[2]===0xbf&&txt.startsWith('sale_id,date_utc')&&txt.includes('Amina')&&txt.split('\n').filter(Boolean).length===4,'sales CSV downloaded: header + 3 rows, includes Amina');
+  $('#dli').click();await sleep(700);
+  const inv=blobs[1]?await blobs[1].text():'';
+  ok(inv.includes('sku,name,barcode,on_hand')&&inv.includes('COLA'),'inventory CSV downloaded');
+  console.log('JS errors:',errs.length?errs:'none');w.close();
+})();

@@ -1,0 +1,13 @@
+# Caddy alternative: automatic HTTPS certificates with no extra setup.
+# The app must run with:  BIND=127.0.0.1:3000  TRUST_PROXY=1
+erp.example.com {
+	encode zstd gzip
+	request_body {
+		max_size 256KB
+	}
+	reverse_proxy 127.0.0.1:3000 {
+		# replace (not append) so a client cannot choose its own address
+		header_up X-Real-IP {remote_host}
+		header_up X-Forwarded-Proto {scheme}
+	}
+}

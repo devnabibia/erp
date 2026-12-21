@@ -1,0 +1,279 @@
+//! Users, roles (cashier < manager < admin), password login and bearer-token sessions.
+use crate::{audit, db::Db, error::{AppError, Result}};
+use argon2::{password_hash::{rand_core::{OsRng, RngCore}, PasswordHash, PasswordHasher, PasswordVerifier, SaltString}, Argon2};
+use axum::{extract::{ConnectInfo, Path, Request, State}, http::{header::AUTHORIZATION, HeaderMap}, middleware::Next, response::Response, Extension, Json};
+use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
+use sqlx::FromRow;
+use std::net::SocketAddr;
+use std::sync::OnceLock;
+
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug)]
+pub enum Role { Cashier = 1, Manager = 2, Admin = 3 }
+
+impl Role {
+    fn parse(s: &str) -> Option<Role> {
+        match s { "cashier" => Some(Role::Cashier), "manager" => Some(Role::Manager), "admin" => Some(Role::Admin), _ => None }
+    }
+}
+
+#[derive(Clone)]
+pub struct AuthUser { pub id: i64, pub username: String, pub role: Role }
+
+fn hex(bytes: &[u8]) -> String { bytes.iter().map(|b| format!("{b:02x}")).collect() }
+pub(crate) fn token_hash(token: &str) -> String { hex(&Sha256::digest(token.as_bytes())) }
+
+pub fn hash_password(pw: &str) -> Result<String> {
+    let salt = SaltString::generate(&mut OsRng);
+    Argon2::default().hash_password(pw.as_bytes(), &salt)
+        .map(|h| h.to_string())
+        .map_err(|_| AppError::BadRequest("could not hash password".into()))
+}
+
+/// Middleware factory state: (db, minimum role). Sessions are stored hashed, so a DB leak exposes no tokens.
+pub async fn require(State((db, min)): State<(Db, Role)>, mut req: Request, next: Next) -> Result<Response> {
+    let token = req.headers().get(AUTHORIZATION).and_then(|v| v.to_str().ok())
+        .and_then(|v| v.strip_prefix("Bearer ")).ok_or(AppError::Unauthorized)?;
+    let (idle, touch) = (crate::mfa::idle_secs() as f64, ((crate::mfa::idle_secs() / 10).clamp(1, 60)) as f64);
+    // A session is valid until it expires (12 h) or has been idle too long; `stale` = last activity is old enough to refresh.
+    let row: Option<(i64, String, String, bool, bool)> = sqlx::query_as(
+        "SELECT u.id, u.username, u.role, u.totp_enabled, (s.last_seen < now() - make_interval(secs => $3)) \
+         FROM sessions s JOIN users u ON u.id = s.user_id \
+         WHERE s.token_hash = $1 AND s.expires_at > now() AND s.last_seen > now() - make_interval(secs => $2) AND u.active")
+        .bind(token_hash(token)).bind(idle).bind(touch).fetch_optional(&db).await?;
+    let (id, username, role_s, mfa_on, stale) = row.ok_or(AppError::Unauthorized)?;
+    if stale {
+        let _ = sqlx::query("UPDATE sessions SET last_seen = now() WHERE token_hash = $1").bind(token_hash(token)).execute(&db).await;
+    }
+    let role = Role::parse(&role_s).ok_or(AppError::Unauthorized)?;
+    if role < min { return Err(AppError::Forbidden); }
+    // Roles that must use 2FA can only reach the enrolment endpoints until they have set it up.
+    if !mfa_on && crate::mfa::required_for(&role_s) && !matches!(req.uri().path(), "/me" | "/me/mfa/setup" | "/me/mfa/enable" | "/logout") {
+        return Err(AppError::MfaSetup);
+    }
+    req.extensions_mut().insert(AuthUser { id, username, role });
+    Ok(next.run(req).await)
+}
+
+#[derive(Deserialize)]
+pub struct Login { username: String, password: String, otp: Option<String> }
+
+/// Failed sign-ins are recorded too (best effort: a logging problem must not change the 401).
+async fn failed_login(db: &Db, username: &str, user_id: Option<i64>, why: &str, ip: &str) {
+    if let Ok(mut c) = db.acquire().await {
+        let _ = audit::log_as(&mut c, user_id, Some(username), "login.failed", "user", user_id, serde_json::json!({"reason": why, "ip": ip})).await;
+    }
+}
+
+/// A password hash to verify against when the username does not exist, so unknown and known users take equally long to reject.
+static DUMMY_HASH: OnceLock<String> = OnceLock::new();
+pub fn init_dummy_hash() { DUMMY_HASH.get_or_init(|| hash_password("timing-equaliser-not-a-real-password").unwrap_or_default()); }
+
+/// Password rules: 10+ characters, not the username, not an obvious one.
+pub fn check_password(pw: &str, username: &str) -> Result<()> {
+    const COMMON: [&str; 12] = ["password12", "password123", "password1234", "1234567890", "12345678910", "qwertyuiop", "qwerty12345",
+        "letmein1234", "admin12345", "welcome123", "iloveyou12", "changeme123"];
+    let l = pw.to_lowercase();
+    if pw.chars().count() < 10 {
+        return Err(AppError::BadRequest("password must be at least 10 characters".into()));
+    }
+    if l == username.trim().to_lowercase() || COMMON.contains(&l.as_str()) || pw.chars().all(|c| c == pw.chars().next().unwrap_or(' ')) {
+        return Err(AppError::BadRequest("that password is too easy to guess; choose another".into()));
+    }
+    Ok(())
+}
+
+/// Records the failure for rate limiting and the audit log. A new block is itself audited once (not every blocked attempt).
+async fn reject_login(db: &Db, username: &str, user_id: Option<i64>, why: &str, ip: &str) {
+    failed_login(db, username, user_id, why, ip).await;
+    if let Some(scope) = crate::security::record_failure(ip, username) {
+        if let Ok(mut c) = db.acquire().await {
+            let _ = audit::log_as(&mut c, user_id, Some(username), "login.blocked", "user", user_id, serde_json::json!({"ip": ip, "scope": scope})).await;
+        }
+    }
+}
+
+pub async fn login(State(db): State<Db>, ConnectInfo(peer): ConnectInfo<SocketAddr>, headers: HeaderMap, Json(l): Json<Login>) -> Result<Json<serde_json::Value>> {
+    let ip = crate::security::client_ip(&headers, peer);
+    if let Some(secs) = crate::security::blocked(&ip, &l.username) {
+        return Err(AppError::TooMany(secs));
+    }
+    let row: Option<(i64, String, String)> = sqlx::query_as(
+        "SELECT id, password_hash, role FROM users WHERE username=$1 AND active")
+        .bind(&l.username).fetch_optional(&db).await?;
+    let Some((uid, phash, role)) = row else {
+        // Spend the same time as a real check so response time does not reveal which usernames exist.
+        let (dummy, pw) = (DUMMY_HASH.get().cloned().unwrap_or_default(), l.password.clone());
+        let _ = tokio::task::spawn_blocking(move || verify(&dummy, &pw)).await;
+        reject_login(&db, &l.username, None, "unknown or inactive user", &ip).await;
+        return Err(AppError::Unauthorized);
+    };
+    let pw = l.password.clone();
+    let ok = tokio::task::spawn_blocking(move || verify(&phash, &pw)).await.unwrap_or(false);
+    if !ok {
+        reject_login(&db, &l.username, Some(uid), "wrong password", &ip).await;
+        return Err(AppError::Unauthorized);
+    }
+
+    // Password is right. If the account uses 2FA, a code is needed too (the row is locked so a code cannot be used twice at once).
+    let mut tx = db.begin().await?;
+    let st = crate::mfa::lock_state(&mut tx, uid).await?;
+    let mut second_factor = false;
+    if st.enabled {
+        let otp = l.otp.as_deref().map(str::trim).filter(|o| !o.is_empty());
+        let Some(otp) = otp else {
+            tx.rollback().await?;
+            return Ok(Json(serde_json::json!({ "mfa_required": true })));
+        };
+        if !crate::mfa::consume_otp(&mut tx, uid, &st, otp).await? {
+            tx.rollback().await?;
+            reject_login(&db, &l.username, Some(uid), "wrong one-time code", &ip).await;
+            return Err(AppError::Unauthorized);
+        }
+        second_factor = true;
+    }
+    crate::security::record_success(&ip, &l.username);
+
+    let mut raw = [0u8; 32];
+    OsRng.fill_bytes(&mut raw);
+    let token = hex(&raw);
+    sqlx::query("INSERT INTO sessions (token_hash, user_id, expires_at) VALUES ($1,$2, now() + interval '12 hours')")
+        .bind(token_hash(&token)).bind(uid).execute(&mut *tx).await?;
+    audit::log_as(&mut tx, Some(uid), Some(&l.username), "login", "user", Some(uid), serde_json::json!({"ip": ip, "mfa": second_factor})).await?;
+    tx.commit().await?;
+    let setup_required = !st.enabled && crate::mfa::required_for(&role);
+    Ok(Json(serde_json::json!({ "token": token, "role": role, "expires_in_hours": 12, "mfa_setup_required": setup_required })))
+}
+
+pub async fn logout(State(db): State<Db>, req: axum::http::HeaderMap) -> Result<Json<serde_json::Value>> {
+    if let Some(t) = req.get(AUTHORIZATION).and_then(|v| v.to_str().ok()).and_then(|v| v.strip_prefix("Bearer ")) {
+        sqlx::query("DELETE FROM sessions WHERE token_hash=$1").bind(token_hash(t)).execute(&db).await?;
+    }
+    Ok(Json(serde_json::json!({ "ok": true })))
+}
+
+pub async fn me(State(db): State<Db>, Extension(u): Extension<AuthUser>) -> Result<Json<serde_json::Value>> {
+    let enabled: bool = sqlx::query_scalar("SELECT totp_enabled FROM users WHERE id=$1").bind(u.id).fetch_one(&db).await?;
+    let role = format!("{:?}", u.role).to_lowercase();
+    Ok(Json(serde_json::json!({ "id": u.id, "username": u.username, "mfa_enabled": enabled,
+        "mfa_setup_required": !enabled && crate::mfa::required_for(&role), "role": role })))
+}
+
+#[derive(Deserialize)]
+pub struct NewUser { username: String, password: String, role: String }
+#[derive(Serialize, FromRow)]
+pub struct UserRow { id: i64, username: String, role: String, active: bool, mfa_enabled: bool }
+
+pub async fn create_user(State(db): State<Db>, Extension(me): Extension<AuthUser>, Json(u): Json<NewUser>) -> Result<Json<UserRow>> {
+    if u.username.trim().is_empty() {
+        return Err(AppError::BadRequest("username is required".into()));
+    }
+    check_password(&u.password, &u.username)?;
+    if Role::parse(&u.role).is_none() {
+        return Err(AppError::BadRequest("role must be admin, manager or cashier".into()));
+    }
+    let pw = u.password.clone();
+    let hash = tokio::task::spawn_blocking(move || hash_password(&pw)).await.map_err(|_| AppError::BadRequest("hash failed".into()))??;
+    let mut tx = db.begin().await?;
+    let row = sqlx::query_as::<_, UserRow>(
+        "INSERT INTO users (username, password_hash, role) VALUES ($1,$2,$3) RETURNING id, username, role, active, totp_enabled AS mfa_enabled")
+        .bind(u.username.trim()).bind(hash).bind(&u.role).fetch_one(&mut *tx).await?;
+    audit::log(&mut tx, Some(&me), "user.create", "user", Some(row.id), serde_json::json!({"username": row.username, "role": row.role})).await?;
+    tx.commit().await?;
+    Ok(Json(row))
+}
+
+pub async fn list_users(State(db): State<Db>) -> Result<Json<Vec<UserRow>>> {
+    Ok(Json(sqlx::query_as::<_, UserRow>("SELECT id, username, role, active, totp_enabled AS mfa_enabled FROM users ORDER BY id").fetch_all(&db).await?))
+}
+
+pub async fn deactivate_user(State(db): State<Db>, Extension(me): Extension<AuthUser>, Path(id): Path<i64>) -> Result<Json<serde_json::Value>> {
+    if id == me.id {
+        return Err(AppError::Conflict("you cannot deactivate your own account".into()));
+    }
+    let mut tx = db.begin().await?;
+    let n = sqlx::query("UPDATE users SET active=FALSE WHERE id=$1").bind(id).execute(&mut *tx).await?.rows_affected();
+    if n == 0 { return Err(AppError::NotFound("user not found".into())); }
+    sqlx::query("DELETE FROM sessions WHERE user_id=$1").bind(id).execute(&mut *tx).await?;
+    audit::log(&mut tx, Some(&me), "user.deactivate", "user", Some(id), serde_json::json!({})).await?;
+    tx.commit().await?;
+    Ok(Json(serde_json::json!({ "deactivated": id })))
+}
+
+pub async fn activate_user(State(db): State<Db>, Extension(me): Extension<AuthUser>, Path(id): Path<i64>) -> Result<Json<serde_json::Value>> {
+    let mut tx = db.begin().await?;
+    let n = sqlx::query("UPDATE users SET active=TRUE WHERE id=$1").bind(id).execute(&mut *tx).await?.rows_affected();
+    if n == 0 { return Err(AppError::NotFound("user not found".into())); }
+    audit::log(&mut tx, Some(&me), "user.activate", "user", Some(id), serde_json::json!({})).await?;
+    tx.commit().await?;
+    Ok(Json(serde_json::json!({ "activated": id })))
+}
+
+pub(crate) fn verify(phash: &str, pw: &str) -> bool {
+    PasswordHash::new(phash).map(|h| Argon2::default().verify_password(pw.as_bytes(), &h).is_ok()).unwrap_or(false)
+}
+
+/// Sets a new password and ends every session of that user. Returns rows affected.
+async fn set_password(db: &Db, id: i64, pw: &str, actor: &AuthUser, action: &str) -> Result<u64> {
+    let Some(uname): Option<String> = sqlx::query_scalar("SELECT username FROM users WHERE id=$1").bind(id).fetch_optional(db).await? else {
+        return Ok(0);
+    };
+    check_password(pw, &uname)?;
+    let pw = pw.to_string();
+    let hash = tokio::task::spawn_blocking(move || hash_password(&pw))
+        .await.map_err(|_| AppError::BadRequest("hash failed".into()))??;
+    let mut tx = db.begin().await?;
+    let n = sqlx::query("UPDATE users SET password_hash=$1 WHERE id=$2").bind(hash).bind(id)
+        .execute(&mut *tx).await?.rows_affected();
+    sqlx::query("DELETE FROM sessions WHERE user_id=$1").bind(id).execute(&mut *tx).await?;
+    if n > 0 {
+        audit::log(&mut tx, Some(actor), action, "user", Some(id), serde_json::json!({})).await?;
+    }
+    tx.commit().await?;
+    Ok(n)
+}
+
+#[derive(Deserialize)]
+pub struct ChangePw { current: String, new: String }
+
+/// Own password change. A wrong current password is a 400 (not 401) so clients do not read it as an expired session.
+pub async fn change_password(State(db): State<Db>, Extension(u): Extension<AuthUser>, Json(b): Json<ChangePw>) -> Result<Json<serde_json::Value>> {
+    let phash: String = sqlx::query_scalar("SELECT password_hash FROM users WHERE id=$1").bind(u.id).fetch_one(&db).await?;
+    let cur = b.current.clone();
+    let ok = tokio::task::spawn_blocking(move || verify(&phash, &cur)).await.unwrap_or(false);
+    if !ok {
+        if let Ok(mut c) = db.acquire().await {
+            let _ = audit::log(&mut c, Some(&u), "user.password_change_failed", "user", Some(u.id), serde_json::json!({"reason": "wrong current password"})).await;
+        }
+        return Err(AppError::BadRequest("current password is incorrect".into()));
+    }
+    set_password(&db, u.id, &b.new, &u, "user.password_change").await?;
+    Ok(Json(serde_json::json!({ "ok": true, "note": "all sessions ended; sign in again" })))
+}
+
+#[derive(Deserialize)]
+pub struct ResetPw { password: String }
+
+pub async fn reset_password(State(db): State<Db>, Extension(me): Extension<AuthUser>, Path(id): Path<i64>, Json(b): Json<ResetPw>) -> Result<Json<serde_json::Value>> {
+    if set_password(&db, id, &b.password, &me, "user.password_reset").await? == 0 {
+        return Err(AppError::NotFound("user not found".into()));
+    }
+    Ok(Json(serde_json::json!({ "reset": id })))
+}
+
+/// First run: create an admin so the system is usable. Password from ADMIN_PASSWORD, else random and printed once.
+pub async fn bootstrap_admin(db: &Db) -> anyhow::Result<()> {
+    let n: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM users").fetch_one(db).await?;
+    if n > 0 { return Ok(()); }
+    let (pw, generated) = match std::env::var("ADMIN_PASSWORD") {
+        Ok(p) if check_password(&p, "admin").is_ok() => (p, false),
+        Ok(_) => { eprintln!("warning: ADMIN_PASSWORD is too weak (10+ characters, not obvious); generating a random one instead"); let mut b = [0u8; 8]; OsRng.fill_bytes(&mut b); (hex(&b), true) }
+        _ => { let mut b = [0u8; 8]; OsRng.fill_bytes(&mut b); (hex(&b), true) }
+    };
+    let hash = hash_password(&pw).map_err(|_| anyhow::anyhow!("hash failed"))?;
+    sqlx::query("INSERT INTO users (username, password_hash, role) VALUES ('admin', $1, 'admin')")
+        .bind(hash).execute(db).await?;
+    if generated { println!("Created user 'admin' with password: {pw}  (change/replace it; shown once)"); }
+    else { println!("Created user 'admin' from ADMIN_PASSWORD"); }
+    Ok(())
+}

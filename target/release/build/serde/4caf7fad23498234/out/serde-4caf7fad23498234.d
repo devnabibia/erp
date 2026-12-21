@@ -1,0 +1,14 @@
+C:\Users\nange\Downloads\erp-rs (1)\erp\target\release\build\serde/4caf7fad23498234\out\serde-4caf7fad23498234.d: C:\Users\nange\.cargo\registry\src\index.crates.io-1949cf8c6b5b557f\serde-1.0.230\src\lib.rs C:\Users\nange\.cargo\registry\src\index.crates.io-1949cf8c6b5b557f\serde-1.0.230\src\integer128.rs C:\Users\nange\.cargo\registry\src\index.crates.io-1949cf8c6b5b557f\serde-1.0.230\src\private\mod.rs C:\Users\nange\.cargo\registry\src\index.crates.io-1949cf8c6b5b557f\serde-1.0.230\src\private\de.rs C:\Users\nange\.cargo\registry\src\index.crates.io-1949cf8c6b5b557f\serde-1.0.230\src\private\ser.rs C:\Users\nange\Downloads\erp-rs\ (1)\erp\target\release\build\serde/c7237dd2ea0d45dd\out/private.rs
+
+C:\Users\nange\Downloads\erp-rs (1)\erp\target\release\build\serde/4caf7fad23498234\out\libserde-4caf7fad23498234.rlib: C:\Users\nange\.cargo\registry\src\index.crates.io-1949cf8c6b5b557f\serde-1.0.230\src\lib.rs C:\Users\nange\.cargo\registry\src\index.crates.io-1949cf8c6b5b557f\serde-1.0.230\src\integer128.rs C:\Users\nange\.cargo\registry\src\index.crates.io-1949cf8c6b5b557f\serde-1.0.230\src\private\mod.rs C:\Users\nange\.cargo\registry\src\index.crates.io-1949cf8c6b5b557f\serde-1.0.230\src\private\de.rs C:\Users\nange\.cargo\registry\src\index.crates.io-1949cf8c6b5b557f\serde-1.0.230\src\private\ser.rs C:\Users\nange\Downloads\erp-rs\ (1)\erp\target\release\build\serde/c7237dd2ea0d45dd\out/private.rs
+
+C:\Users\nange\Downloads\erp-rs (1)\erp\target\release\build\serde/4caf7fad23498234\out\libserde-4caf7fad23498234.rmeta: C:\Users\nange\.cargo\registry\src\index.crates.io-1949cf8c6b5b557f\serde-1.0.230\src\lib.rs C:\Users\nange\.cargo\registry\src\index.crates.io-1949cf8c6b5b557f\serde-1.0.230\src\integer128.rs C:\Users\nange\.cargo\registry\src\index.crates.io-1949cf8c6b5b557f\serde-1.0.230\src\private\mod.rs C:\Users\nange\.cargo\registry\src\index.crates.io-1949cf8c6b5b557f\serde-1.0.230\src\private\de.rs C:\Users\nange\.cargo\registry\src\index.crates.io-1949cf8c6b5b557f\serde-1.0.230\src\private\ser.rs C:\Users\nange\Downloads\erp-rs\ (1)\erp\target\release\build\serde/c7237dd2ea0d45dd\out/private.rs
+
+C:\Users\nange\.cargo\registry\src\index.crates.io-1949cf8c6b5b557f\serde-1.0.230\src\lib.rs:
+C:\Users\nange\.cargo\registry\src\index.crates.io-1949cf8c6b5b557f\serde-1.0.230\src\integer128.rs:
+C:\Users\nange\.cargo\registry\src\index.crates.io-1949cf8c6b5b557f\serde-1.0.230\src\private\mod.rs:
+C:\Users\nange\.cargo\registry\src\index.crates.io-1949cf8c6b5b557f\serde-1.0.230\src\private\de.rs:
+C:\Users\nange\.cargo\registry\src\index.crates.io-1949cf8c6b5b557f\serde-1.0.230\src\private\ser.rs:
+C:\Users\nange\Downloads\erp-rs\ (1)\erp\target\release\build\serde/c7237dd2ea0d45dd\out/private.rs:
+
+# env-dep:OUT_DIR=C:\\Users\\nange\\Downloads\\erp-rs (1)\\erp\\target\\release\\build\\serde/c7237dd2ea0d45dd\\out

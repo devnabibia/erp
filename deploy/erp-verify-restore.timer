@@ -1,0 +1,10 @@
+# /etc/systemd/system/erp-verify-restore.timer
+[Unit]
+Description=Weekly ERP backup restore test
+
+[Timer]
+OnCalendar=Sun *-*-* 04:00:00
+Persistent=true
+
+[Install]
+WantedBy=timers.target

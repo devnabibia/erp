@@ -1,0 +1,28 @@
+const {JSDOM}=require('jsdom');const sleep=ms=>new Promise(r=>setTimeout(r,ms));
+(async()=>{
+  const html=await (await fetch('http://127.0.0.1:3000/')).text();
+  const dom=new JSDOM(html,{runScripts:'dangerously',url:'http://127.0.0.1:3000/',beforeParse(w){w.fetch=(u,o)=>fetch(new URL(u,'http://127.0.0.1:3000'),o)}});
+  const w=dom.window,d=w.document,$=s=>d.querySelector(s);const errs=[];w.addEventListener('error',e=>errs.push(e.message));
+  const ok=(c,m)=>console.log((c?'PASS ':'FAIL ')+m);const toasts=()=>[...d.querySelectorAll('.toast')].map(t=>t.textContent);
+  $('#lu').value='admin';$('#lp').value='adminpass123';$('#lf').requestSubmit();await sleep(700);
+  ok([...d.querySelectorAll('#nav button')].map(b=>b.textContent).join()==='POS,Till,Stock,Dashboard,Purchasing,Returns,Reports,Contacts,Users,Audit,Account','admin sees Users + Account tabs');
+  d.querySelector('[data-t=users]').click();await sleep(500);
+  $('#u1').value='<i>sam</i>';$('#u2').value='samspassword1';$('#u3').value='cashier';$('#uf').requestSubmit();await sleep(600);
+  ok(toasts().includes('User created'),'user created from UI');
+  ok($('#view table').textContent.includes('<i>sam</i>')&&!$('#view table i'),'username shown escaped');
+  ok($('#view table').textContent.includes('you'),'own row has no deactivate button');
+  d.querySelector('[data-uid]').click();await sleep(600);
+  ok($('#view table').textContent.includes('disabled'),'deactivate works from UI');
+  d.querySelector('[data-uid]').click();await sleep(600);
+  ok(!$('#view table').textContent.includes('disabled'),'activate works from UI');
+  $('#r1').value=[...$('#r1').options].find(o=>o.text==='<i>sam</i>').value;$('#r2').value='resetpassword1';$('#rf2').requestSubmit();await sleep(600);
+  ok(toasts().some(t=>t.startsWith('Password reset')),'reset password from UI');
+  d.querySelector('[data-t=acct]').click();await sleep(300);
+  $('#c1').value='wrong';$('#c2').value='anotherpass12';$('#cf').requestSubmit();await sleep(500);
+  ok(toasts().includes('current password is incorrect')&&$('#nav'),'wrong current pw shows error, stays signed in');
+  $('#c1').value='adminpass123';$('#cf').requestSubmit();await sleep(800);
+  ok($('#lf'),'after changing password user is signed out to login screen');
+  $('#lu').value='admin';$('#lp').value='anotherpass12';$('#lf').requestSubmit();await sleep(700);
+  ok($('#nav'),'can sign in with the new password');
+  console.log('JS errors:',errs.length?errs:'none');w.close();
+})();

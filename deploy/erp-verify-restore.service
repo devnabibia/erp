@@ -1,0 +1,16 @@
+# /etc/systemd/system/erp-verify-restore.service  (run by erp-verify-restore.timer)
+# Restores the newest backup into a throwaway database and runs the integrity checks. Failing loudly is the point.
+[Unit]
+Description=ERP backup restore test
+
+[Service]
+Type=oneshot
+User=erpbackup
+EnvironmentFile=/etc/erp/backup.env
+ExecStart=/opt/erp/scripts/verify-restore.sh
+PrivateTmp=yes
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+ReadOnlyPaths=/var/backups/erp
+UMask=0077

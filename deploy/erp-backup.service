@@ -1,0 +1,17 @@
+# /etc/systemd/system/erp-backup.service  (run by erp-backup.timer)
+[Unit]
+Description=ERP database backup
+
+[Service]
+Type=oneshot
+User=erpbackup
+EnvironmentFile=/etc/erp/backup.env
+ExecStart=/opt/erp/scripts/backup.sh
+# Copy off the machine after a successful dump (edit/uncomment; rclone, rsync, aws s3 sync ... all work):
+#ExecStartPost=/usr/bin/rclone copy /var/backups/erp remote:erp-backups --include "erp_*.dump*"
+PrivateTmp=yes
+NoNewPrivileges=yes
+ProtectSystem=strict
+ReadWritePaths=/var/backups/erp
+ProtectHome=yes
+UMask=0077
