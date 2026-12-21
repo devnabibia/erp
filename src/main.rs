@@ -13,6 +13,7 @@ mod reports;
 mod returns;
 mod security;
 mod shifts;
+mod supplier_bills;
 mod till;
 mod warehouses;
 mod totp;
@@ -96,6 +97,9 @@ async fn main() -> anyhow::Result<()> {
         .route("/invoices", post(invoices::create).get(invoices::list))
         .route("/invoices/:id", get(invoices::detail))
         .route("/invoices/:id/payments", post(invoices::add_payment))
+        .route("/supplier-bills", post(supplier_bills::create).get(supplier_bills::list))
+        .route("/supplier-bills/:id", get(supplier_bills::detail))
+        .route("/supplier-bills/:id/payments", post(supplier_bills::add_payment))
         .route("/shifts", get(shifts::all))
         .route("/shifts/:id", get(shifts::detail))
         .route("/till/sessions", get(till::all))
