@@ -39,6 +39,8 @@ pub async fn connect(url: &str, migrate_url: Option<&str>) -> anyhow::Result<Db>
         return Ok(PgPoolOptions::new().max_connections(10).connect(url).await?);
     }
     let pool = PgPoolOptions::new().max_connections(10).connect(url).await?;
-    sqlx::migrate!("./migrations").run(&pool).await?;
+    if !migrations_skipped() {
+        sqlx::migrate!("./migrations").run(&pool).await?;
+    }
     Ok(pool)
 }
