@@ -1,8 +1,10 @@
-# erp-rs
+# Nabibia ERP
 
-**Putting this on the internet? Read [GOING-LIVE.md](GOING-LIVE.md) first**: HTTPS proxy, database roles, backups, and what is and isn't protected.
+**Nabibia ERP** is a business management platform developed by **Nabibia Systems**. It combines inventory, purchasing, point of sale, returns, cash-till control, contacts, staff access, audit trails and reporting in one responsive web application.
 
-Rust ERP backend: **inventory, purchasing, POS, returns, reports** with a built-in web UI. Axum + SQLx + PostgreSQL.
+Built with Rust, Axum, SQLx and PostgreSQL. The web interface is embedded in the server binary, so there is no separate frontend build or hosting service.
+
+**Before exposing an instance to the internet, read [GOING-LIVE.md](GOING-LIVE.md)** for HTTPS, restricted database roles, backups, MFA and the security limitations.
 
     docker compose up -d                       # local Postgres (or use your own)
     ADMIN_PASSWORD='choose-one' cargo run      # http://0.0.0.0:3000
@@ -126,4 +128,8 @@ Tested: 60 parallel checkouts against 46 in stock -> exactly 46 succeed.
 
 A SQLite version (zero setup, single file) is kept in `erp-rs-sqlite.zip`.
 
-Next modules to add: user management screen, migrations, multi-warehouse, accounting (GL/invoices), tax, reporting UI.
+## Product roadmap
+
+The current release includes the operational modules documented above. Planned expansion areas are multi-warehouse stock, general ledger and invoicing, tax configuration, purchase approvals, and tenant-aware business accounts. These are roadmap items, not features to assume are already available.
+
+For commercial or hosted deployments, configure each customer instance with its own database and credentials until tenant isolation is implemented and independently tested.

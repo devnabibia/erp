@@ -1,14 +1,19 @@
 <!doctype html>
 <html lang="en"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<title>ERP</title>
+<title>Nabibia ERP | Business Management</title>
 <style>
-:root{--bg:#f5f6f8;--card:#fff;--ink:#1d2330;--mut:#6b7385;--line:#e3e6ec;--acc:#2f5bea;--bad:#d23c3c;--ok:#1f8f5f;--lowbg:#fff3e0}
-@media(prefers-color-scheme:dark){:root{--bg:#12151c;--card:#1b2030;--ink:#e8ebf3;--mut:#98a1b5;--line:#2b3247;--acc:#6b8bff;--bad:#ff6b6b;--ok:#46c48f;--lowbg:#3a2f1c}}
+:root{--bg:#f3f5f8;--card:#fff;--ink:#17243b;--mut:#68758a;--line:#dce2eb;--acc:#142b4a;--bad:#c43e4d;--ok:#23845d;--lowbg:#fff4df;--silver:#aeb9c8;--navy:#10243e}
+@media(prefers-color-scheme:dark){:root{--bg:#101722;--card:#182435;--ink:#e8edf5;--mut:#a4b0c1;--line:#2b3a4e;--acc:#aebed2;--bad:#ff7783;--ok:#58c99a;--lowbg:#3a3020}}
 *{box-sizing:border-box}
 body{margin:0;font:15px/1.4 system-ui,-apple-system,Segoe UI,sans-serif;background:var(--bg);color:var(--ink)}
-header{display:flex;gap:12px;align-items:center;padding:10px 16px;background:var(--card);border-bottom:1px solid var(--line);flex-wrap:wrap}
-header h1{font-size:17px;margin:0 8px 0 0}
+header{display:flex;gap:12px;align-items:center;padding:12px 20px;background:var(--card);border-bottom:1px solid var(--line);flex-wrap:wrap;position:sticky;top:0;z-index:5;box-shadow:0 2px 12px #10243e0a}
+header h1{font-size:17px;letter-spacing:.09em;margin:0 8px 0 0;color:var(--acc);font-weight:800}
+header h1 small{display:block;font-size:9px;letter-spacing:.2em;color:var(--silver);font-weight:700;margin-top:-2px}
+footer{padding:20px;text-align:center;color:var(--mut);font-size:12px;border-top:1px solid var(--line);margin-top:28px}
+footer b{color:var(--acc)}
+button:focus-visible,input:focus-visible,select:focus-visible{outline:2px solid var(--silver);outline-offset:2px}
+@media(max-width:600px){header{padding:10px 12px}main{padding:12px}nav{order:3;flex-basis:100%}nav button{padding:7px 9px;font-size:13px}.who{margin-left:auto}}
 nav{display:flex;gap:6px;flex-wrap:wrap;flex:1}
 nav button,.ghost{background:none;border:1px solid transparent;color:var(--ink);padding:6px 12px;border-radius:8px;cursor:pointer;font:inherit}
 nav button.on{background:var(--acc);color:#fff}
@@ -48,7 +53,7 @@ tr.low td{background:var(--lowbg)}
 @media print{body *{visibility:hidden}.rcpt,.rcpt *{visibility:visible}.rcpt{position:absolute;left:0;top:0;width:100%;border:0}.noprint{display:none!important}}
 </style></head>
 <body>
-<div id="app"></div><div id="toasts"></div>
+<div id="app"></div><footer>© 2026 <b>Nabibia ERP</b> · Developed by Nabibia Systems</footer><div id="toasts"></div>
 <script>
 const $=s=>document.querySelector(s), V=()=>$('#view');
 const esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
@@ -92,9 +97,9 @@ function otpView(u,p){
   $('#of').onsubmit=async e=>{e.preventDefault();try{finishLogin(await api('/login',{method:'POST',body:{username:u,password:p,otp:$('#lo').value}}),u)}catch(x){toast(x.message,1)}};
 }
 
-const tabs=[['pos','POS',1,pos],['till','Till',1,till],['stock','Stock',1,stockV],['dash','Dashboard',2,dash],['buy','Purchasing',2,buy],['ret','Returns',2,ret],['reports','Reports',2,reportsV],['contacts','Contacts',2,contacts],['users','Users',3,usersV],['audit','Audit',3,auditV],['acct','Account',1,acct]];
+const tabs=[['dash','Overview',2,dash],['pos','POS',1,pos],['stock','Stock',1,stockV],['till','Till',1,till],['buy','Purchasing',2,buy],['ret','Returns',2,ret],['contacts','Contacts',2,contacts],['users','Users',3,usersV],['audit','Audit',3,auditV],['acct','Account',1,acct],['reports','Reports',2,reportsV]];
 function appView(){
-  $('#app').innerHTML=`<header><h1>ERP</h1><nav id="nav"></nav><span class="who">${esc(user)} · ${esc(role)}</span><button class="ghost" id="out">Sign out</button></header><main id="view"></main>`;
+  $('#app').innerHTML=`<header><h1>NABIBIA<small>ERP</small></h1><nav id="nav"></nav><span class="who">${esc(user)} · ${esc(role)}</span><button class="ghost" id="out">Sign out</button></header><main id="view"></main>`;
   $('#nav').innerHTML=tabs.filter(t=>rank[role]>=t[2]).map(t=>`<button data-t="${t[0]}">${t[1]}</button>`).join('');
   document.querySelectorAll('#nav button').forEach(b=>b.onclick=()=>show(b.dataset.t));
   $('#out').onclick=()=>{api('/logout',{method:'POST'}).catch(()=>{});signOut()};

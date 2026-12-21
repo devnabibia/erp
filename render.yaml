@@ -1,0 +1,21 @@
+services:
+  - type: web
+    name: nabibia-erp
+    runtime: docker
+    plan: free
+    region: frankfurt
+    dockerfilePath: ./Dockerfile
+    dockerContext: .
+    healthCheckPath: /health
+    autoDeploy: true
+    envVars:
+      - key: BIND
+        value: 0.0.0.0:10000
+      - key: DATABASE_URL
+        sync: false
+      - key: ADMIN_PASSWORD
+        sync: false
+      - key: CSP_MODE
+        value: enforce
+      - key: IDLE_TIMEOUT_SECS
+        value: "7200"
