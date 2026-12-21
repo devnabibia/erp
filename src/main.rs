@@ -95,6 +95,7 @@ async fn main() -> anyhow::Result<()> {
         .route("/reports/range", get(reports::range))
         .route("/reports/export/sales.csv", get(reports::sales_csv))
         .route("/reports/export/inventory.csv", get(reports::inventory_csv))
+        .route("/reports/export/expenses.csv", get(reports::expenses_csv))
         .route_layer(guard(Role::Manager));
 
     // Admins: user management.
