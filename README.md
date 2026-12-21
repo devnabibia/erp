@@ -2,7 +2,7 @@
 
 **Putting this on the internet? Read [GOING-LIVE.md](GOING-LIVE.md) first**: HTTPS proxy, database roles, backups, and what is and isn't protected.
 
-Rust ERP backend: **inventory, purchasing, POS, transaction history, staff shifts, returns, reports** with a built-in web UI. Axum + SQLx + PostgreSQL.
+Rust ERP backend: **inventory, multi-warehouse transfers, purchasing, POS, customer invoices, payments, expenses, staff shifts, returns and reports** with a built-in web UI. Axum + SQLx + PostgreSQL.
 
     docker compose up -d                       # local Postgres (or use your own)
     ADMIN_PASSWORD='choose-one' cargo run      # http://0.0.0.0:3000
@@ -20,10 +20,10 @@ on-hand = SUM(qty). Purchases, sales and adjustments all write to it, inside tra
 | Module | Endpoints |
 |---|---|
 | Master data | `PATCH /customers/:id`, `PATCH /suppliers/:id` (manager; `""` clears email/phone), `GET /customers/:id/sales` (manager), `POST/GET /products`, `GET /products/:id`, `PATCH /products/:id` (manager), `GET /products/by-barcode/:code`, `POST/GET /suppliers`, `POST/GET /customers` |
-| Inventory | `GET /inventory`, `GET /inventory/low-stock`, `POST /inventory/adjust` |
+| Inventory | `GET /inventory`, `GET /inventory/low-stock`, `POST /inventory/adjust`; warehouse stock: `GET /warehouses/:id/stock`; transfers: `POST /inventory/transfers` |\n| Warehouses (manager) | `GET /warehouses`, `POST /warehouses`; stock transfers are ledger entries and are audited. Existing stock is assigned to the seeded Main Store on upgrade. |
 | Purchasing | `POST/GET /purchase-orders`, `GET /purchase-orders/:id`, `POST /purchase-orders/:id/receive` |
 | POS and transactions | `POST /sales` (checkout), `GET /sales`, `GET /sales/:id` (receipt); all staff can use `GET /transactions` and the Transactions tab to review recent receipts. |
-| Expenses (manager) | `POST/GET /expenses`, `GET /expenses/summary`; CSV export: `GET /reports/export/expenses.csv?from=&to=`; records category, description, amount, payment method, reference and cashier with audit entries. Date/category filters are supported. Reports include operating expenses by category and revenue after expenses. |
+| Customer invoices (manager) | `POST/GET /invoices`, `GET /invoices/:id`, `POST /invoices/:id/payments`; create invoices from customer credit sales, accept partial payments and calculate overdue/outstanding balances. |\n| Expenses (manager) | `POST/GET /expenses`, `GET /expenses/summary`; CSV export: `GET /reports/export/expenses.csv?from=&to=`; records category, description, amount, payment method, reference and cashier with audit entries. Date/category filters are supported. Reports include operating expenses by category and revenue after expenses. |
 | Staff shifts | `POST /shifts/start`, `POST /shifts/end`, `GET /shifts/current`, `GET /shifts/mine`; managers: `GET /shifts`, `GET /shifts/:id`. One active shift per staff account; clock-in/out notes and elapsed duration are recorded and audited. |
 | Returns (manager) | `POST /sales/:id/returns` (restocks + refund), `GET /sales/:id/returns` |
 | Till | `POST /till/open`, `GET /till/current`, `POST /till/movements`, `POST /till/close`, `GET /till/mine`; managers: `GET /till/sessions`, `GET /till/sessions/:id`, `POST /till/sessions/:id/force-close` |
@@ -128,4 +128,4 @@ Tested: 60 parallel checkouts against 46 in stock -> exactly 46 succeed.
 
 A SQLite version (zero setup, single file) is kept in `erp-rs-sqlite.zip`.
 
-Next modules to add: multi-warehouse, double-entry accounting (GL/invoices), tax, and tenant isolation.
+Next modules to add: supplier bills and payment tracking, tax/VAT configuration, double-entry general ledger, and full tenant isolation. The current app is single-business and must not be sold as a multi-tenant SaaS until tenant scoping is implemented across every data path.
