@@ -12,7 +12,9 @@ Rust ERP backend: **inventory, purchasing, POS, returns, reports** with a built-
 Configure with `DATABASE_URL` and `BIND` (above). Default `DATABASE_URL` is `postgres://erp:erp@localhost/erp`. Tables are created on startup. Use a recent Rust toolchain (built and tested with 1.97).
 
 Open http://localhost:3000 for the web UI (embedded in the binary from `web/index.html`, no build step):
-POS counter, stock, dashboard, purchasing and returns. Tabs shown depend on your role.
+POS counter, transaction history and printable receipts, cashier shifts with cash reconciliation, stock, dashboard,
+purchasing and returns. Cashiers can review their own transactions and shifts; managers can review shop-wide activity.
+Tabs shown depend on your role.
 
 Money is integer cents everywhere. Stock is an append-only ledger (`stock_movements`);
 on-hand = SUM(qty). Purchases, sales and adjustments all write to it, inside transactions.
