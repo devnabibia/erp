@@ -43,7 +43,7 @@ jobs:
           node-version: 22
       - name: Check embedded frontend JavaScript
         run: |
-          node -e "const fs=require('fs'); const html=fs.readFileSync('web/index.html','utf8'); const match=html.match(/<script>([\\s\\S]*?)<\\/script>/); if(!match) throw new Error('frontend script not found'); fs.writeFileSync('/tmp/erp-frontend.js', match[1]);"
+          node -e 'const fs=require("fs"); const html=fs.readFileSync("web/index.html","utf8"); const match=html.match(/<script>([\s\S]*?)<\/script>/); if(!match) throw new Error("frontend script not found"); fs.writeFileSync("/tmp/erp-frontend.js", match[1]);'
           node --check /tmp/erp-frontend.js
       - name: Install stable Rust
         uses: dtolnay/rust-toolchain@stable
