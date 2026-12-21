@@ -36,13 +36,14 @@ pub async fn adjust(State(db): State<Db>, Extension(me): Extension<AuthUser>, Js
     let mut tx = db.begin().await?;
     // Lock the product row so concurrent stock changes for it are serialised.
     sqlx::query("SELECT id FROM products WHERE id=$1 FOR UPDATE").bind(a.product_id).fetch_one(&mut *tx).await?;
-    let on_hand: i64 = sqlx::query_scalar("SELECT COALESCE(SUM(qty),0)::BIGINT FROM stock_movements WHERE product_id=$1")
-        .bind(a.product_id).fetch_one(&mut *tx).await?;
+    let warehouse_id:i64=sqlx::query_scalar("SELECT id FROM warehouses WHERE is_default=TRUE AND active=TRUE").fetch_one(&mut *tx).await?;
+    let on_hand: i64 = sqlx::query_scalar("SELECT COALESCE(SUM(qty),0)::BIGINT FROM stock_movements WHERE product_id=$1 AND warehouse_id=$2")
+        .bind(a.product_id).bind(warehouse_id).fetch_one(&mut *tx).await?;
     if on_hand + a.qty < 0 {
         return Err(AppError::Conflict(format!("adjustment would make stock negative (on hand: {on_hand})")));
     }
-    sqlx::query("INSERT INTO stock_movements (product_id, qty, kind, note) VALUES ($1,$2, 'adjustment', $3)")
-        .bind(a.product_id).bind(a.qty).bind(&a.note).execute(&mut *tx).await?;
+    sqlx::query("INSERT INTO stock_movements (product_id, warehouse_id, qty, kind, note) VALUES ($1,$2,$3, 'adjustment', $4)")
+        .bind(a.product_id).bind(warehouse_id).bind(a.qty).bind(&a.note).execute(&mut *tx).await?;
     audit::log(&mut tx, Some(&me), "stock.adjust", "product", Some(a.product_id),
         json!({"qty": a.qty, "note": a.note, "on_hand_before": on_hand, "on_hand_after": on_hand + a.qty})).await?;
     tx.commit().await?;
