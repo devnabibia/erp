@@ -271,7 +271,7 @@ pub async fn bootstrap_admin(db: &Db) -> anyhow::Result<()> {
         _ => { let mut b = [0u8; 8]; OsRng.fill_bytes(&mut b); (hex(&b), true) }
     };
     let hash = hash_password(&pw).map_err(|_| anyhow::anyhow!("hash failed"))?;
-    sqlx::query("INSERT INTO users (username, password_hash, role) VALUES ('admin', $1, 'admin')")
+    sqlx::query("INSERT INTO users (username, password_hash, role) VALUES ('admin', $1, 'admin') ON CONFLICT (username) DO NOTHING")
         .bind(hash).execute(db).await?;
     if generated { println!("Created user 'admin' with password: {pw}  (change/replace it; shown once)"); }
     else { println!("Created user 'admin' from ADMIN_PASSWORD"); }
