@@ -318,7 +318,7 @@ mod tests {
     #[test]
     fn argon2_password_hash_verifies_only_the_correct_password() {
         let password = "Nabibia-Secure-2026!Passphrase";
-        let hash = hash_password(password).expect("password hashing should work");
+        let hash = hash_password(password).unwrap_or_else(|_| panic!("password hashing should work"));
         assert!(verify(&hash, password));
         assert!(!verify(&hash, "incorrect-password"));
     }
