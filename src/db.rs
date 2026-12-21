@@ -3,6 +3,11 @@ use sqlx::PgPool;
 
 pub type Db = PgPool;
 
+/// Set SKIP_MIGRATIONS=true when the schema has already been provisioned externally.
+fn migrations_skipped() -> bool {
+    std::env::var("SKIP_MIGRATIONS").map(|v| v.eq_ignore_ascii_case("true")).unwrap_or(false)
+}
+
 /// SQL expression for "now" as UTC text (same expression the schema uses for column defaults).
 pub const NOW: &str = "to_char(now() AT TIME ZONE 'UTC', 'YYYY-MM-DD HH24:MI:SS')";
 /// SQL expression for today's date (UTC) as text, to compare with LEFT(created_at, 10).
@@ -13,7 +18,11 @@ pub const TODAY: &str = "to_char(now() AT TIME ZONE 'UTC', 'YYYY-MM-DD')";
 /// `erp migrate`: apply pending migrations and exit (a deploy step; run it as the schema-owner role).
 pub async fn migrate_only(url: &str) -> anyhow::Result<()> {
     let pool = PgPoolOptions::new().max_connections(1).connect(url).await?;
-    sqlx::migrate!("./migrations").run(&pool).await?;
+    if !migrations_skipped() {
+        if !migrations_skipped() {
+        sqlx::migrate!("./migrations").run(&pool).await?;
+    }
+    }
     pool.close().await;
     Ok(())
 }
@@ -23,7 +32,9 @@ pub async fn migrate_only(url: &str) -> anyhow::Result<()> {
 pub async fn connect(url: &str, migrate_url: Option<&str>) -> anyhow::Result<Db> {
     if let Some(m) = migrate_url {
         let owner = PgPoolOptions::new().max_connections(1).connect(m).await?;
-        sqlx::migrate!("./migrations").run(&owner).await?;
+        if !migrations_skipped() {
+            sqlx::migrate!("./migrations").run(&owner).await?;
+        }
         owner.close().await;
         return Ok(PgPoolOptions::new().max_connections(10).connect(url).await?);
     }
