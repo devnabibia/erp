@@ -23,6 +23,7 @@ on-hand = SUM(qty). Purchases, sales and adjustments all write to it, inside tra
 | Inventory | `GET /inventory`, `GET /inventory/low-stock`, `POST /inventory/adjust` |
 | Purchasing | `POST/GET /purchase-orders`, `GET /purchase-orders/:id`, `POST /purchase-orders/:id/receive` |
 | POS and transactions | `POST /sales` (checkout), `GET /sales`, `GET /sales/:id` (receipt); all staff can use `GET /transactions` and the Transactions tab to review recent receipts. |
+| Expenses (manager) | `POST/GET /expenses`, `GET /expenses/summary`; records category, description, amount, payment method, reference and cashier with audit entries. Date/category filters are supported. |
 | Staff shifts | `POST /shifts/start`, `POST /shifts/end`, `GET /shifts/current`, `GET /shifts/mine`; managers: `GET /shifts`, `GET /shifts/:id`. One active shift per staff account; clock-in/out notes and elapsed duration are recorded and audited. |
 | Returns (manager) | `POST /sales/:id/returns` (restocks + refund), `GET /sales/:id/returns` |
 | Till | `POST /till/open`, `GET /till/current`, `POST /till/movements`, `POST /till/close`, `GET /till/mine`; managers: `GET /till/sessions`, `GET /till/sessions/:id`, `POST /till/sessions/:id/force-close` |
@@ -127,4 +128,4 @@ Tested: 60 parallel checkouts against 46 in stock -> exactly 46 succeed.
 
 A SQLite version (zero setup, single file) is kept in `erp-rs-sqlite.zip`.
 
-Next modules to add: multi-warehouse, accounting (GL/invoices), tax, and tenant isolation.
+Next modules to add: multi-warehouse, double-entry accounting (GL/invoices), tax, and tenant isolation.
