@@ -424,7 +424,7 @@ async function usersV(){
   document.querySelectorAll('[data-mr]').forEach(b=>b.onclick=async()=>{try{await api('/users/'+b.dataset.mr+'/mfa/reset',{method:'POST'});toast('Two-factor reset; their sessions were ended');usersV()}catch(x){toast(x.message,1)}});
   document.querySelectorAll('[data-uid]').forEach(b=>b.onclick=async()=>{try{await api('/users/'+b.dataset.uid+(b.dataset.on==='1'?'/deactivate':'/activate'),{method:'POST'});usersV()}catch(x){toast(x.message,1)}});
 }
-async async function acct(){
+async function acct(){
   const me=await api('/me');
   V().innerHTML=`<form class="card" id="cf" style="max-width:380px"><h3>Change password</h3>
    <label>Current password<input id="c1" type="password" required></label><label>New password (10+ characters)<input id="c2" type="password" minlength="10" required></label>
