@@ -71,9 +71,10 @@ pub async fn receive(State(db): State<Db>, Extension(me): Extension<AuthUser>, P
     }
     let lines = sqlx::query_as::<_, PoLine>("SELECT id,po_id,product_id,qty,unit_cost_cents FROM purchase_order_lines WHERE po_id=$1")
         .bind(id).fetch_all(&mut *tx).await?;
+    let warehouse_id:i64=sqlx::query_scalar("SELECT id FROM warehouses WHERE is_default=TRUE AND active=TRUE").fetch_one(&mut *tx).await?;
     for l in &lines {
-        sqlx::query("INSERT INTO stock_movements (product_id, qty, kind, ref_id) VALUES ($1,$2, 'purchase', $3)")
-            .bind(l.product_id).bind(l.qty).bind(id).execute(&mut *tx).await?;
+        sqlx::query("INSERT INTO stock_movements (product_id, warehouse_id, qty, kind, ref_id) VALUES ($1,$2,$3, 'purchase', $4)")
+            .bind(l.product_id).bind(warehouse_id).bind(l.qty).bind(id).execute(&mut *tx).await?;
         // last-purchase cost
         sqlx::query("UPDATE products SET cost_cents=$1 WHERE id=$2")
             .bind(l.unit_cost_cents).bind(l.product_id).execute(&mut *tx).await?;
