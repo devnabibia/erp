@@ -83,6 +83,12 @@ pub async fn range(State(db): State<Db>, Query(q): Query<RangeQ>) -> Result<Json
     let refunds: i64 = sqlx::query_scalar(
         "SELECT COALESCE(SUM(refund_cents),0)::BIGINT FROM sale_returns WHERE created_at >= $1 AND created_at < $2")
         .bind(&from).bind(&after).fetch_one(&db).await?;
+    let expenses: i64 = sqlx::query_scalar(
+        "SELECT COALESCE(SUM(amount_cents),0)::BIGINT FROM business_expenses WHERE created_at >= $1 AND created_at < $2")
+        .bind(&from).bind(&after).fetch_one(&db).await?;
+    let expenses_by_category: Vec<(String,i64)> = sqlx::query_as(
+        "SELECT category, COALESCE(SUM(amount_cents),0)::BIGINT FROM business_expenses          WHERE created_at >= $1 AND created_at < $2 GROUP BY category ORDER BY 2 DESC")
+        .bind(&from).bind(&after).fetch_all(&db).await?;
     let units: i64 = sqlx::query_scalar(
         "SELECT COALESCE(SUM(sl.qty),0)::BIGINT FROM sale_lines sl JOIN sales s ON s.id = sl.sale_id \
          WHERE s.created_at >= $1 AND s.created_at < $2")
@@ -111,11 +117,12 @@ pub async fn range(State(db): State<Db>, Query(q): Query<RangeQ>) -> Result<Json
     Ok(Json(json!({
         "from": from, "to": to,
         "totals": { "sales": sales, "gross_cents": subtotal, "discount_cents": discount, "sales_total_cents": total,
-                    "refunds_cents": refunds, "net_cents": total - refunds, "units": units },
+                    "refunds_cents": refunds, "net_cents": total - refunds, "expenses_cents": expenses, "profit_after_expenses_cents": total - refunds - expenses, "units": units },
         "daily": daily.into_iter().map(|(date, n, rev, refs)| json!({
             "date": date, "sales": n, "revenue_cents": rev, "refunds_cents": refs, "net_cents": rev - refs })).collect::<Vec<_>>(),
         "by_payment": by_payment.into_iter().map(|(m, n, rev)| json!({"method": m, "sales": n, "revenue_cents": rev})).collect::<Vec<_>>(),
         "by_cashier": by_cashier.into_iter().map(|(u, n, rev)| json!({"username": u, "sales": n, "revenue_cents": rev})).collect::<Vec<_>>(),
+        "expenses_by_category": expenses_by_category.into_iter().map(|(category, amount)| json!({"category":category,"amount_cents":amount})).collect::<Vec<_>>(),
         "by_product": by_product.into_iter().map(|(sku, name, u, rev)| json!({"sku": sku, "name": name, "units": u, "revenue_cents": rev})).collect::<Vec<_>>(),
     })))
 }
