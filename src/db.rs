@@ -13,15 +13,26 @@ pub const NOW: &str = "to_char(now() AT TIME ZONE 'UTC', 'YYYY-MM-DD HH24:MI:SS'
 /// SQL expression for today's date (UTC) as text, to compare with LEFT(created_at, 10).
 pub const TODAY: &str = "to_char(now() AT TIME ZONE 'UTC', 'YYYY-MM-DD')";
 
+/// Creates the application pool and pins every connection to the isolated ERP schema.
+/// Supabase's pooler does not reliably apply URL search_path options, so set it on connect.
+fn app_pool() -> PgPoolOptions<'static, sqlx::Postgres> {
+    PgPoolOptions::new()
+        .max_connections(10)
+        .after_connect(|conn, _meta| Box::pin(async move {
+            sqlx::query("SET search_path TO erp")
+                .execute(conn)
+                .await?;
+            Ok(())
+        }))
+}
+
 /// Connects and applies any pending migrations from ./migrations (embedded in the binary at compile time).
 /// sqlx takes a lock while migrating, so several instances starting at once is safe.
 /// `erp migrate`: apply pending migrations and exit (a deploy step; run it as the schema-owner role).
 pub async fn migrate_only(url: &str) -> anyhow::Result<()> {
     let pool = PgPoolOptions::new().max_connections(1).connect(url).await?;
     if !migrations_skipped() {
-        if !migrations_skipped() {
         sqlx::migrate!("./migrations").run(&pool).await?;
-    }
     }
     pool.close().await;
     Ok(())
@@ -36,10 +47,10 @@ pub async fn connect(url: &str, migrate_url: Option<&str>) -> anyhow::Result<Db>
             sqlx::migrate!("./migrations").run(&owner).await?;
         }
         owner.close().await;
-        return Ok(PgPoolOptions::new().max_connections(10).connect(url).await?);
     }
-    let pool = PgPoolOptions::new().max_connections(10).connect(url).await?;
-    if !migrations_skipped() {
+
+    let pool = app_pool().connect(url).await?;
+    if migrate_url.is_none() && !migrations_skipped() {
         sqlx::migrate!("./migrations").run(&pool).await?;
     }
     Ok(pool)
