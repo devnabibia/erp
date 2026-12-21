@@ -6,9 +6,9 @@
 :root{--bg:#f3f5f8;--card:#fff;--ink:#182438;--mut:#66748a;--line:#e1e6ee;--acc:#173b66;--bad:#c43e4b;--ok:#18845b;--lowbg:#fff3e0}
 @media(prefers-color-scheme:dark){:root{--bg:#12151c;--card:#1b2030;--ink:#e8ebf3;--mut:#98a1b5;--line:#2b3247;--acc:#6b8bff;--bad:#ff6b6b;--ok:#46c48f;--lowbg:#3a2f1c}}
 *{box-sizing:border-box}
-body{margin:0;font:15px/1.4 system-ui,-apple-system,Segoe UI,sans-serif;background:var(--bg);color:var(--ink)}
+body{margin:0;font:15.5px/1.5 system-ui,-apple-system,Segoe UI,sans-serif;background:var(--bg);color:var(--ink)}
 header{display:flex;gap:12px;align-items:center;padding:10px 16px;background:var(--card);border-bottom:1px solid var(--line);flex-wrap:wrap}
-header h1{font-size:18px;letter-spacing:.2px;margin:0 8px 0 0;color:var(--acc)}
+header h1{font-size:19px;letter-spacing:.35px;margin:0 8px 0 0;color:var(--acc);font-weight:800}
 header{box-shadow:0 2px 12px #172b4508;position:sticky;top:0;z-index:5}
 nav button{font-weight:550}nav button:hover,.ghost:hover,.sm:hover{background:var(--bg)}
 .card,.stat{box-shadow:0 2px 10px #172b4508}
@@ -46,7 +46,7 @@ tr.low td{background:var(--lowbg)}
 .rcpt{border:1px dashed var(--line);border-radius:10px;padding:10px;margin-top:10px;font-size:14px}
 #toasts{position:fixed;bottom:16px;left:50%;transform:translateX(-50%);display:flex;flex-direction:column;gap:6px;z-index:9}
 .toast{background:var(--ok);color:#fff;padding:9px 16px;border-radius:10px}.toast.bad{background:var(--bad)}
-.login{max-width:340px;margin:12vh auto}
+.login{max-width:360px;margin:12vh auto}.brand-footer{padding:18px 12px 24px;text-align:center;color:var(--mut);font-size:12px;letter-spacing:.25px}.brand-footer b{color:var(--acc);font-weight:700}
 .bar{flex:1;background:var(--line);border-radius:6px;height:10px;min-width:60px}.bar i{display:block;height:100%;background:var(--acc);border-radius:6px}.bar i.neg{background:var(--bad)}
 .short{color:var(--bad)}.over{color:var(--acc)}.bal{color:var(--ok)}
 .qk{display:flex;gap:6px;flex-wrap:wrap;margin-top:6px}.dt{width:92px;color:var(--mut);font-size:13px}
@@ -78,7 +78,7 @@ function loginView(){
   $('#app').innerHTML=`<div class="card login"><h3>Sign in</h3><form id="lf">
   <label>Username<input id="lu" autocomplete="username" required></label>
   <label>Password<input id="lp" type="password" autocomplete="current-password" required></label>
-  <button class="pri">Sign in</button></form></div>`;
+  <button class="pri">Sign in</button></form><p class="brand-footer">developed by <b>Nabibia Systems</b></p></div>`;
   $('#lf').onsubmit=async e=>{e.preventDefault();const u=$('#lu').value,p=$('#lp').value;
     try{const r=await api('/login',{method:'POST',body:{username:u,password:p}});
       if(r.mfa_required)return otpView(u,p);
@@ -99,7 +99,7 @@ function otpView(u,p){
 
 const tabs=[['pos','POS',1,pos],['tx','Transactions',1,transactions],['till','Shifts',1,till],['stock','Stock',1,stockV],['dash','Dashboard',2,dash],['buy','Purchasing',2,buy],['ret','Returns',2,ret],['reports','Reports',2,reportsV],['contacts','Contacts',2,contacts],['users','Users',3,usersV],['audit','Audit',3,auditV],['acct','Account',1,acct]];
 function appView(){
-  $('#app').innerHTML=`<header><h1>NABIBIA ERP</h1><nav id="nav"></nav><span class="who">${esc(user)} · ${esc(role)}</span><button class="ghost" id="out">Sign out</button></header><main id="view"></main>`;
+  $('#app').innerHTML=`<header><h1>NABIBIA ERP</h1><nav id="nav"></nav><span class="who">${esc(user)} · ${esc(role)}</span><button class="ghost" id="out">Sign out</button></header><main id="view"></main><footer class="brand-footer">developed by <b>Nabibia Systems</b></footer>`;
   $('#nav').innerHTML=tabs.filter(t=>rank[role]>=t[2]).map(t=>`<button data-t="${t[0]}">${t[1]}</button>`).join('');
   document.querySelectorAll('#nav button').forEach(b=>b.onclick=()=>show(b.dataset.t));
   $('#out').onclick=()=>{api('/logout',{method:'POST'}).catch(()=>{});signOut()};
