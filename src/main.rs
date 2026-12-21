@@ -10,6 +10,7 @@ mod purchasing;
 mod reports;
 mod returns;
 mod security;
+mod shifts;
 mod till;
 mod totp;
 
@@ -54,6 +55,11 @@ async fn main() -> anyhow::Result<()> {
         .route("/customers", post(masters::create_customer).get(masters::list_customers))
         .route("/inventory", get(inventory::stock_levels))
         .route("/sales", post(pos::checkout))
+        .route("/transactions", get(pos::list))
+        .route("/shifts/current", get(shifts::current))
+        .route("/shifts/start", post(shifts::start))
+        .route("/shifts/end", post(shifts::end))
+        .route("/shifts/mine", get(shifts::mine))
         .route("/till/open", post(till::open))
         .route("/till/current", get(till::current))
         .route("/till/movements", post(till::movement))
@@ -78,6 +84,8 @@ async fn main() -> anyhow::Result<()> {
         .route("/sales", get(pos::list))
         .route("/sales/:id/returns", post(returns::create).get(returns::list_for_sale))
         .route("/reports/summary", get(reports::summary))
+        .route("/shifts", get(shifts::all))
+        .route("/shifts/:id", get(shifts::detail))
         .route("/till/sessions", get(till::all))
         .route("/till/sessions/:id", get(till::detail))
         .route("/till/sessions/:id/force-close", post(till::force_close))
