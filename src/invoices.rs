@@ -55,7 +55,6 @@ pub async fn create(State(db): State<Db>, Extension(me): Extension<AuthUser>, Js
 }
 
 pub async fn list(State(db): State<Db>, Query(q): Query<InvoiceQuery>) -> Result<Json<Vec<InvoiceRow>>> {
-    let mut sql = format!("{SELECT_INVOICES} WHERE ($1::text IS NULL OR CASE WHEN COALESCE(SUM(p.amount_cents),0)>=i.total_cents THEN 'paid' WHEN i.due_date<CURRENT_DATE THEN 'overdue' ELSE 'unpaid' END=$1) AND ($2::bigint IS NULL OR i.customer_id=$2) GROUP BY i.id,c.name ORDER BY i.id DESC LIMIT 500");
     if q.status.as_deref().is_some_and(|s| !["paid","unpaid","overdue"].contains(&s)) {
         return Err(AppError::BadRequest("status must be paid, unpaid or overdue".into()));
     }
