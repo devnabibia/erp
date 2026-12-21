@@ -54,6 +54,7 @@ async fn main() -> anyhow::Result<()> {
         .route("/customers", post(masters::create_customer).get(masters::list_customers))
         .route("/inventory", get(inventory::stock_levels))
         .route("/sales", post(pos::checkout))
+        .route("/sales/mine", get(pos::list_mine))
         .route("/till/open", post(till::open))
         .route("/till/current", get(till::current))
         .route("/till/movements", post(till::movement))

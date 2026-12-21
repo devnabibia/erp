@@ -1,14 +1,19 @@
 <!doctype html>
 <html lang="en"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<title>ERP</title>
+<title>Nabibia ERP</title>
 <style>
-:root{--bg:#f5f6f8;--card:#fff;--ink:#1d2330;--mut:#6b7385;--line:#e3e6ec;--acc:#2f5bea;--bad:#d23c3c;--ok:#1f8f5f;--lowbg:#fff3e0}
+:root{--bg:#f3f5f8;--card:#fff;--ink:#182438;--mut:#66748a;--line:#e1e6ee;--acc:#173b66;--bad:#c43e4b;--ok:#18845b;--lowbg:#fff3e0}
 @media(prefers-color-scheme:dark){:root{--bg:#12151c;--card:#1b2030;--ink:#e8ebf3;--mut:#98a1b5;--line:#2b3247;--acc:#6b8bff;--bad:#ff6b6b;--ok:#46c48f;--lowbg:#3a2f1c}}
 *{box-sizing:border-box}
 body{margin:0;font:15px/1.4 system-ui,-apple-system,Segoe UI,sans-serif;background:var(--bg);color:var(--ink)}
 header{display:flex;gap:12px;align-items:center;padding:10px 16px;background:var(--card);border-bottom:1px solid var(--line);flex-wrap:wrap}
-header h1{font-size:17px;margin:0 8px 0 0}
+header h1{font-size:18px;letter-spacing:.2px;margin:0 8px 0 0;color:var(--acc)}
+header{box-shadow:0 2px 12px #172b4508;position:sticky;top:0;z-index:5}
+nav button{font-weight:550}nav button:hover,.ghost:hover,.sm:hover{background:var(--bg)}
+.card,.stat{box-shadow:0 2px 10px #172b4508}
+main{max-width:1280px;padding:20px}
+table{display:block;overflow-x:auto;white-space:nowrap}
 nav{display:flex;gap:6px;flex-wrap:wrap;flex:1}
 nav button,.ghost{background:none;border:1px solid transparent;color:var(--ink);padding:6px 12px;border-radius:8px;cursor:pointer;font:inherit}
 nav button.on{background:var(--acc);color:#fff}
@@ -92,9 +97,9 @@ function otpView(u,p){
   $('#of').onsubmit=async e=>{e.preventDefault();try{finishLogin(await api('/login',{method:'POST',body:{username:u,password:p,otp:$('#lo').value}}),u)}catch(x){toast(x.message,1)}};
 }
 
-const tabs=[['pos','POS',1,pos],['till','Till',1,till],['stock','Stock',1,stockV],['dash','Dashboard',2,dash],['buy','Purchasing',2,buy],['ret','Returns',2,ret],['reports','Reports',2,reportsV],['contacts','Contacts',2,contacts],['users','Users',3,usersV],['audit','Audit',3,auditV],['acct','Account',1,acct]];
+const tabs=[['pos','POS',1,pos],['tx','Transactions',1,transactions],['till','Shifts',1,till],['stock','Stock',1,stockV],['dash','Dashboard',2,dash],['buy','Purchasing',2,buy],['ret','Returns',2,ret],['reports','Reports',2,reportsV],['contacts','Contacts',2,contacts],['users','Users',3,usersV],['audit','Audit',3,auditV],['acct','Account',1,acct]];
 function appView(){
-  $('#app').innerHTML=`<header><h1>ERP</h1><nav id="nav"></nav><span class="who">${esc(user)} · ${esc(role)}</span><button class="ghost" id="out">Sign out</button></header><main id="view"></main>`;
+  $('#app').innerHTML=`<header><h1>NABIBIA ERP</h1><nav id="nav"></nav><span class="who">${esc(user)} · ${esc(role)}</span><button class="ghost" id="out">Sign out</button></header><main id="view"></main>`;
   $('#nav').innerHTML=tabs.filter(t=>rank[role]>=t[2]).map(t=>`<button data-t="${t[0]}">${t[1]}</button>`).join('');
   document.querySelectorAll('#nav button').forEach(b=>b.onclick=()=>show(b.dataset.t));
   $('#out').onclick=()=>{api('/logout',{method:'POST'}).catch(()=>{});signOut()};
@@ -284,6 +289,40 @@ async function till(){
     $('#sdet').innerHTML=`<h3>Session #${d.session.id} · ${esc(d.username)}</h3>${d.closed_by?`<p class="mut">Closed by ${esc(d.closed_by)}</p>`:''}${zLines(d.totals,d.session)}`+
       (d.movements.map(m=>`<div class="row"><span>${m.amount_cents>0?'Paid in':'Paid out'}: ${esc(m.reason)} <span class="mut">(${esc(m.by)}, ${esc(m.at)})</span></span><b>${money(Math.abs(m.amount_cents))}</b></div>`).join('')||'<p class="mut">No cash in/out</p>')+
       (d.session.note?`<p>Note: ${esc(d.session.note)}</p>`:'')}catch(x){toast(x.message,1)}});
+}
+
+/* ---------- Transactions ---------- */
+async function transactions(){
+  const [sales,products]=await Promise.all([
+    api(isMgr()?'/sales':'/sales/mine'),api('/products')
+  ]);
+  const names=Object.fromEntries(products.map(p=>[p.id,p.name]));
+  V().innerHTML=`<div class="card">
+    <div class="cols"><label>Search transaction<input id="txq" placeholder="Sale number or payment method"></label>
+    <label>Payment method<select id="txpay"><option value="">All methods</option><option value="cash">Cash</option><option value="card">Card</option><option value="mobile">Mobile</option></select></label></div>
+    <p class="mut">${isMgr()?'Showing the latest 100 shop transactions.':'Showing your latest 100 transactions.'}</p>
+    <div id="txrows"></div><div id="txdetail"></div></div>`;
+  const draw=()=>{
+    const q=$('#txq').value.trim().toLowerCase(),method=$('#txpay').value;
+    const rows=sales.filter(s=>(!method||s.payment_method===method)&&(!q||String(s.id).includes(q)||s.payment_method.includes(q)));
+    $('#txrows').innerHTML=`<table><tr><th>Receipt</th><th>Date (UTC)</th><th>Payment</th><th>Subtotal</th><th>Discount</th><th>Total</th><th></th></tr>`+
+      rows.map(s=>`<tr><td>#${s.id}</td><td>${esc(s.created_at)}</td><td>${esc(s.payment_method)}</td><td>${money(s.subtotal_cents)}</td><td>${money(s.discount_cents)}</td><td><b>${money(s.total_cents)}</b></td><td><button class="sm" data-tx="${s.id}">View receipt</button></td></tr>`).join('')+
+      `</table><p class="mut">${rows.length} transaction(s)</p>`+(rows.length?'':'<p class="mut">No matching transactions.</p>');
+    document.querySelectorAll('[data-tx]').forEach(b=>b.onclick=async()=>{
+      try{
+        const r=await api('/sales/'+b.dataset.tx);
+        $('#txdetail').innerHTML=`<div class="rcpt"><h3>Nabibia ERP · Receipt #${r.id}</h3>
+          <p class="mut">${esc(r.created_at)} · ${esc(r.payment_method)}</p>
+          ${r.lines.map(l=>`<div class="row"><span>${esc(names[l.product_id]||('Product '+l.product_id))} × ${l.qty}</span><b>${money(l.unit_price_cents*l.qty)}</b></div>`).join('')}
+          <div class="row"><span>Subtotal</span><b>${money(r.subtotal_cents)}</b></div>
+          <div class="row"><span>Discount</span><b>−${money(r.discount_cents)}</b></div>
+          <div class="total"><span>Total paid</span><b>${money(r.total_cents)}</b></div>
+          <button class="sm noprint" id="txprint">Print receipt</button></div>`;
+        $('#txprint').onclick=()=>window.print();
+      }catch(e){toast(e.message,1)}
+    });
+  };
+  $('#txq').oninput=draw;$('#txpay').onchange=draw;draw();
 }
 
 /* ---------- Reports ---------- */

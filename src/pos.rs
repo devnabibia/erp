@@ -102,8 +102,21 @@ pub async fn list(State(db): State<Db>) -> Result<Json<Vec<Sale>>> {
     Ok(Json(rows))
 }
 
-pub async fn get_one(State(db): State<Db>, Path(id): Path<i64>) -> Result<Json<Receipt>> {
-    Ok(Json(load(&db, id).await?))
+/// Cashiers can review only the sales they personally processed.
+pub async fn list_mine(State(db): State<Db>, Extension(user): Extension<AuthUser>) -> Result<Json<Vec<Sale>>> {
+    let rows = sqlx::query_as::<_, Sale>(&format!(
+        "SELECT {SALE_COLS} FROM sales WHERE user_id=$1 ORDER BY id DESC LIMIT 100"))
+        .bind(user.id).fetch_all(&db).await?;
+    Ok(Json(rows))
+}
+
+pub async fn get_one(State(db): State<Db>, Extension(user): Extension<AuthUser>, Path(id): Path<i64>) -> Result<Json<Receipt>> {
+    let receipt = load(&db, id).await?;
+    // Cashiers may open only their own receipts; managers and admins can inspect any sale.
+    if user.role == crate::auth::Role::Cashier && receipt.sale.user_id != Some(user.id) {
+        return Err(AppError::NotFound("sale not found".into()));
+    }
+    Ok(Json(receipt))
 }
 
 /// A customer's purchase history (newest first).
