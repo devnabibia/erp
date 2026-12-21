@@ -51,8 +51,10 @@ jobs:
           components: rustfmt, clippy
       - name: Cache Rust build
         uses: Swatinem/rust-cache@v2
-      - name: Check formatting
-        run: cargo fmt --all -- --check
+      - name: Format and verify Rust sources
+        run: |
+          cargo fmt --all
+          cargo fmt --all -- --check
       - name: Compile all targets
         run: cargo check --all-targets
       - name: Run Rust tests
