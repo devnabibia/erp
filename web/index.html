@@ -92,7 +92,7 @@ function otpView(u,p){
   $('#of').onsubmit=async e=>{e.preventDefault();try{finishLogin(await api('/login',{method:'POST',body:{username:u,password:p,otp:$('#lo').value}}),u)}catch(x){toast(x.message,1)}};
 }
 
-const tabs=[['pos','POS',1,pos],['till','Till',1,till],['stock','Stock',1,stockV],['dash','Dashboard',2,dash],['buy','Purchasing',2,buy],['ret','Returns',2,ret],['reports','Reports',2,reportsV],['contacts','Contacts',2,contacts],['users','Users',3,usersV],['audit','Audit',3,auditV],['acct','Account',1,acct]];
+const tabs=[['pos','POS',1,pos],['transactions','Transactions',1,transactionsV],['till','Till',1,till],['shifts','Shifts',1,shiftsV],['stock','Stock',1,stockV],['dash','Dashboard',2,dash],['buy','Purchasing',2,buy],['ret','Returns',2,ret],['reports','Reports',2,reportsV],['contacts','Contacts',2,contacts],['users','Users',3,usersV],['audit','Audit',3,auditV],['acct','Account',1,acct]];
 function appView(){
   $('#app').innerHTML=`<header><h1>ERP</h1><nav id="nav"></nav><span class="who">${esc(user)} · ${esc(role)}</span><button class="ghost" id="out">Sign out</button></header><main id="view"></main>`;
   $('#nav').innerHTML=tabs.filter(t=>rank[role]>=t[2]).map(t=>`<button data-t="${t[0]}">${t[1]}</button>`).join('');
@@ -284,6 +284,49 @@ async function till(){
     $('#sdet').innerHTML=`<h3>Session #${d.session.id} · ${esc(d.username)}</h3>${d.closed_by?`<p class="mut">Closed by ${esc(d.closed_by)}</p>`:''}${zLines(d.totals,d.session)}`+
       (d.movements.map(m=>`<div class="row"><span>${m.amount_cents>0?'Paid in':'Paid out'}: ${esc(m.reason)} <span class="mut">(${esc(m.by)}, ${esc(m.at)})</span></span><b>${money(Math.abs(m.amount_cents))}</b></div>`).join('')||'<p class="mut">No cash in/out</p>')+
       (d.session.note?`<p>Note: ${esc(d.session.note)}</p>`:'')}catch(x){toast(x.message,1)}});
+}
+
+/* ---------- Transactions ---------- */
+async function transactionsV(){
+  const rows=await api('/transactions');
+  V().innerHTML=`<div class="card"><h3>Transaction history</h3><label>Search by transaction number, date or payment method<input id="txq" placeholder="Search transactions"></label>
+  <div id="txrows"></div><div id="txdetail"></div></div>`;
+  const draw=()=>{
+    const q=$('#txq').value.toLowerCase();
+    const found=rows.filter(s=>(String(s.id)+' '+s.created_at+' '+s.payment_method+' '+money(s.total_cents)).toLowerCase().includes(q));
+    $('#txrows').innerHTML=`<table><tr><th>Receipt</th><th>Date (UTC)</th><th>Payment</th><th class="num">Amount</th><th></th></tr>`+
+      found.map(s=>`<tr><td>#${s.id}</td><td>${esc(s.created_at)}</td><td>${esc(s.payment_method)}</td><td class="num">${money(s.total_cents)}</td><td><button class="sm" data-tx="${s.id}">View</button></td></tr>`).join('')+
+      `</table><p class="mut">${found.length} of ${rows.length} recent transactions</p>`+(found.length?'':'<p class="mut">No matching transactions</p>');
+    document.querySelectorAll('[data-tx]').forEach(b=>b.onclick=async()=>{
+      try{const d=await api('/sales/'+b.dataset.tx),p=await api('/products'),P=Object.fromEntries(p.map(x=>[x.id,x.name]));
+        $('#txdetail').innerHTML=`<div class="rcpt"><h3>Transaction #${d.id}</h3><p>${esc(d.created_at)} · ${esc(d.payment_method)}</p>`+
+          d.lines.map(l=>`<div class="row"><span>${esc(P[l.product_id]||('Product '+l.product_id))} × ${l.qty}</span><b>${money(l.qty*l.unit_price_cents)}</b></div>`).join('')+
+          `<div class="row"><span>Subtotal</span><b>${money(d.subtotal_cents)}</b></div>`+
+          `<div class="row"><span>Discount</span><b>−${money(d.discount_cents)}</b></div>`+
+          `<div class="total"><span>Total paid</span><b>${money(d.total_cents)}</b></div><button class="sm noprint" id="txprint">Print receipt</button></div>`;
+        $('#txprint').onclick=()=>window.print();
+      }catch(e){toast(e.message,1)}
+    });
+  };
+  $('#txq').oninput=draw;draw();
+}
+
+/* ---------- Staff shifts ---------- */
+const durationText=s=>{if(s==null)return 'In progress';const h=Math.floor(s/3600),m=Math.floor((s%3600)/60);return h+'h '+m+'m'};
+async function shiftsV(){
+  const [cur,mine]=await Promise.all([api('/shifts/current'),api('/shifts/mine')]);
+  const all=isMgr()?await api('/shifts'):[];
+  const rows=(list,withUser)=>`<table><tr><th>#</th>${withUser?'<th>Staff member</th>':''}<th>Started (UTC)</th><th>Ended (UTC)</th><th>Duration</th><th>Notes</th></tr>`+
+    list.map(s=>`<tr><td>${s.id}</td>${withUser?`<td>${esc(s.username)}</td>`:''}<td>${esc(s.started_at)}</td><td>${s.ended_at?esc(s.ended_at):'<span class="bal">Active</span>'}</td><td>${durationText(s.duration_seconds)}</td><td>${esc([s.start_note,s.end_note].filter(Boolean).join(' / ')||'—')}</td></tr>`).join('')+
+    `</table>`+(list.length?'':'<p class="mut">No shifts recorded yet.</p>');
+  V().innerHTML=`<div class="cols"><div class="card"><h3>My shift</h3>`+
+    (cur.open?`<p class="bal"><b>Clocked in</b></p><p>Started: ${esc(cur.shift.started_at)} UTC</p><p class="mut">Keep this page open only when needed; your shift remains recorded if you sign out.</p>
+      <form id="shiftend"><label>Clock-out note (optional)<input id="shiftendnote" placeholder="Handover or closing note"></label><button class="pri">Clock out</button></form>`:
+      `<p class="mut">You are not currently clocked in.</p><form id="shiftstart"><label>Clock-in note (optional)<input id="shiftstartnote" placeholder="Opening note"></label><button class="pri">Clock in</button></form>`)+
+    `</div><div class="card"><h3>Shift records</h3>${rows(mine,false)}</div></div>`+
+    (isMgr()?`<div class="card"><h3>All staff shifts</h3>${rows(all,true)}</div>`:'');
+  if(!cur.open)$('#shiftstart').onsubmit=async e=>{e.preventDefault();try{await api('/shifts/start',{method:'POST',body:{note:$('#shiftstartnote').value||null}});toast('Shift started');shiftsV()}catch(x){toast(x.message,1)}};
+  else $('#shiftend').onsubmit=async e=>{e.preventDefault();try{const r=await api('/shifts/end',{method:'POST',body:{note:$('#shiftendnote').value||null}});toast('Shift ended · '+durationText(r.duration_seconds));shiftsV()}catch(x){toast(x.message,1)}};
 }
 
 /* ---------- Reports ---------- */
