@@ -102,6 +102,14 @@ pub async fn list(State(db): State<Db>) -> Result<Json<Vec<Sale>>> {
     Ok(Json(rows))
 }
 
+/// Cashiers can review only the sales they personally processed.
+pub async fn list_mine(State(db): State<Db>, Extension(user): Extension<AuthUser>) -> Result<Json<Vec<Sale>>> {
+    let rows = sqlx::query_as::<_, Sale>(&format!(
+        "SELECT {SALE_COLS} FROM sales WHERE user_id=$1 ORDER BY id DESC LIMIT 100"))
+        .bind(user.id).fetch_all(&db).await?;
+    Ok(Json(rows))
+}
+
 pub async fn get_one(State(db): State<Db>, Path(id): Path<i64>) -> Result<Json<Receipt>> {
     Ok(Json(load(&db, id).await?))
 }
