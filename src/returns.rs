@@ -48,6 +48,7 @@ pub async fn create(
         "INSERT INTO sale_returns (sale_id, user_id, session_id, refund_cents, reason) VALUES ($1,$2,$3,0,$4) RETURNING id")
         .bind(sale_id).bind(user.id).bind(session_id).bind(&req.reason).fetch_one(&mut *tx).await?;
 
+    let warehouse_id:i64=sqlx::query_scalar("SELECT id FROM warehouses WHERE is_default=TRUE AND active=TRUE").fetch_one(&mut *tx).await?;
     let mut refund_total = 0i64;
     for l in &req.lines {
         let (sold, price): (i64, i64) = sqlx::query_as(
@@ -69,8 +70,8 @@ pub async fn create(
         let refund = if subtotal > 0 { price * l.qty * total / subtotal } else { 0 };
         sqlx::query("INSERT INTO sale_return_lines (return_id, product_id, qty, refund_cents) VALUES ($1,$2,$3,$4)")
             .bind(ret_id).bind(l.product_id).bind(l.qty).bind(refund).execute(&mut *tx).await?;
-        sqlx::query("INSERT INTO stock_movements (product_id, qty, kind, ref_id) VALUES ($1,$2, 'return', $3)")
-            .bind(l.product_id).bind(l.qty).bind(ret_id).execute(&mut *tx).await?;
+        sqlx::query("INSERT INTO stock_movements (product_id, warehouse_id, qty, kind, ref_id) VALUES ($1,$2,$3, 'return', $4)")
+            .bind(l.product_id).bind(warehouse_id).bind(l.qty).bind(ret_id).execute(&mut *tx).await?;
         refund_total += refund;
     }
     sqlx::query("UPDATE sale_returns SET refund_cents=$1 WHERE id=$2")

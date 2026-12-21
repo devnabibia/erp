@@ -83,6 +83,12 @@ pub async fn range(State(db): State<Db>, Query(q): Query<RangeQ>) -> Result<Json
     let refunds: i64 = sqlx::query_scalar(
         "SELECT COALESCE(SUM(refund_cents),0)::BIGINT FROM sale_returns WHERE created_at >= $1 AND created_at < $2")
         .bind(&from).bind(&after).fetch_one(&db).await?;
+    let expenses: i64 = sqlx::query_scalar(
+        "SELECT COALESCE(SUM(amount_cents),0)::BIGINT FROM business_expenses WHERE created_at >= $1 AND created_at < $2")
+        .bind(&from).bind(&after).fetch_one(&db).await?;
+    let expenses_by_category: Vec<(String,i64)> = sqlx::query_as(
+        "SELECT category, COALESCE(SUM(amount_cents),0)::BIGINT FROM business_expenses          WHERE created_at >= $1 AND created_at < $2 GROUP BY category ORDER BY 2 DESC")
+        .bind(&from).bind(&after).fetch_all(&db).await?;
     let units: i64 = sqlx::query_scalar(
         "SELECT COALESCE(SUM(sl.qty),0)::BIGINT FROM sale_lines sl JOIN sales s ON s.id = sl.sale_id \
          WHERE s.created_at >= $1 AND s.created_at < $2")
@@ -111,11 +117,12 @@ pub async fn range(State(db): State<Db>, Query(q): Query<RangeQ>) -> Result<Json
     Ok(Json(json!({
         "from": from, "to": to,
         "totals": { "sales": sales, "gross_cents": subtotal, "discount_cents": discount, "sales_total_cents": total,
-                    "refunds_cents": refunds, "net_cents": total - refunds, "units": units },
+                    "refunds_cents": refunds, "net_cents": total - refunds, "expenses_cents": expenses, "profit_after_expenses_cents": total - refunds - expenses, "units": units },
         "daily": daily.into_iter().map(|(date, n, rev, refs)| json!({
             "date": date, "sales": n, "revenue_cents": rev, "refunds_cents": refs, "net_cents": rev - refs })).collect::<Vec<_>>(),
         "by_payment": by_payment.into_iter().map(|(m, n, rev)| json!({"method": m, "sales": n, "revenue_cents": rev})).collect::<Vec<_>>(),
         "by_cashier": by_cashier.into_iter().map(|(u, n, rev)| json!({"username": u, "sales": n, "revenue_cents": rev})).collect::<Vec<_>>(),
+        "expenses_by_category": expenses_by_category.into_iter().map(|(category, amount)| json!({"category":category,"amount_cents":amount})).collect::<Vec<_>>(),
         "by_product": by_product.into_iter().map(|(sku, name, u, rev)| json!({"sku": sku, "name": name, "units": u, "revenue_cents": rev})).collect::<Vec<_>>(),
     })))
 }
@@ -160,4 +167,18 @@ pub async fn inventory_csv(State(db): State<Db>) -> Result<impl IntoResponse> {
         out.push_str(&format!("{},{},{},{on_hand},{reorder},{},{},{}\n", cell(&sku), cell(&name), cell(&bc), amt(cost), amt(price), amt(on_hand * cost)));
     }
     Ok(csv("inventory.csv".to_string(), out))
+}
+
+/// Export expense records for the selected UTC date range.
+pub async fn expenses_csv(State(db): State<Db>, Query(q): Query<RangeQ>) -> Result<impl IntoResponse> {
+    let (from, to, after) = resolve(&db, &q).await?;
+    let rows: Vec<(i64,String,String,String,String,String,i64,Option<String>)> = sqlx::query_as(
+        "SELECT e.id,e.created_at,e.category,e.description,u.username,e.payment_method,e.amount_cents,e.reference          FROM business_expenses e JOIN users u ON u.id=e.user_id          WHERE e.created_at >= $1 AND e.created_at < $2 ORDER BY e.id")
+        .bind(&from).bind(&after).fetch_all(&db).await?;
+    let mut out=String::from("expense_id,date_utc,category,description,recorded_by,payment_method,amount,reference\n");
+    for (id,at,category,description,user,payment,amount,reference) in rows {
+        out.push_str(&format!("{id},{},{},{},{},{},{},{}\n",
+            cell(&at),cell(&category),cell(&description),cell(&user),cell(&payment),amt(amount),cell(reference.as_deref().unwrap_or(""))));
+    }
+    Ok(csv(format!("expenses_{from}_{to}.csv"),out))
 }

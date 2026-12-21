@@ -92,7 +92,7 @@ function otpView(u,p){
   $('#of').onsubmit=async e=>{e.preventDefault();try{finishLogin(await api('/login',{method:'POST',body:{username:u,password:p,otp:$('#lo').value}}),u)}catch(x){toast(x.message,1)}};
 }
 
-const tabs=[['pos','POS',1,pos],['till','Till',1,till],['stock','Stock',1,stockV],['dash','Dashboard',2,dash],['buy','Purchasing',2,buy],['ret','Returns',2,ret],['reports','Reports',2,reportsV],['contacts','Contacts',2,contacts],['users','Users',3,usersV],['audit','Audit',3,auditV],['acct','Account',1,acct]];
+const tabs=[['pos','POS',1,pos],['transactions','Transactions',1,transactionsV],['invoices','Invoices',2,invoicesV],['payables','Payables',2,payablesV],['till','Till',1,till],['shifts','Shifts',1,shiftsV],['stock','Stock',1,stockV],['warehouses','Warehouses',2,warehousesV],['dash','Dashboard',2,dash],['buy','Purchasing',2,buy],['expenses','Expenses',2,expensesV],['ret','Returns',2,ret],['reports','Reports',2,reportsV],['contacts','Contacts',2,contacts],['users','Users',3,usersV],['audit','Audit',3,auditV],['acct','Account',1,acct]];
 function appView(){
   $('#app').innerHTML=`<header><h1>ERP</h1><nav id="nav"></nav><span class="who">${esc(user)} · ${esc(role)}</span><button class="ghost" id="out">Sign out</button></header><main id="view"></main>`;
   $('#nav').innerHTML=tabs.filter(t=>rank[role]>=t[2]).map(t=>`<button data-t="${t[0]}">${t[1]}</button>`).join('');
@@ -105,6 +105,58 @@ async function show(t){
   try{await tabs.find(x=>x[0]===t)[3]()}catch(e){toast(e.message,1)}
 }
 
+/* ---------- Invoices ---------- */
+async function invoicesV(){
+  const [rows,sales,customers]=await Promise.all([api('/invoices'),api('/sales'),api('/customers')]);
+  const outstanding=rows.filter(x=>x.balance_cents>0).reduce((n,x)=>n+x.balance_cents,0);
+  const overdue=rows.filter(x=>x.status==='overdue').length;
+  const customerById=Object.fromEntries(customers.map(c=>[c.id,c.name]));
+  const eligible=sales.filter(s=>s.customer_id&&s.payment_method==='credit'&&!rows.some(i=>i.sale_id===s.id));
+  V().innerHTML=`<div class="stats">
+    <div class="stat"><span>Invoices</span><b>${rows.length}</b></div>
+    <div class="stat"><span>Outstanding</span><b>${money(outstanding)}</b></div>
+    <div class="stat"><span>Overdue</span><b>${overdue}</b></div>
+  </div>
+  <form class="card cols" id="if">
+    <div><h3>Create invoice from a customer credit sale</h3>
+      <label>Sale<select id="isale" required>${eligible.map(s=>`<option value="${s.id}">Sale #${s.id} · ${esc(customerById[s.customer_id]||'Customer')} · ${money(s.total_cents)}</option>`).join('')}</select></label>
+    </div>
+    <div><label>Due date<input id="idue" type="date" required></label><button class="pri" ${eligible.length?'':'disabled'}>Create invoice</button></div>
+  </form>
+  <div class="card"><h3>Invoice register</h3><div style="overflow:auto"><table><tr><th>Invoice</th><th>Customer</th><th>Due</th><th>Status</th><th class="num">Total</th><th class="num">Paid</th><th class="num">Balance</th><th>Actions</th></tr>
+  ${rows.map(i=>`<tr><td>#${i.id}<br><small class="mut">Sale #${i.sale_id}</small></td><td>${esc(i.customer_name)}</td><td>${esc(i.due_date)}</td><td><span class="${i.status==='overdue'?'short':i.status==='paid'?'bal':'over'}">${esc(i.status)}</span></td><td class="num">${money(i.total_cents)}</td><td class="num">${money(i.paid_cents)}</td><td class="num">${money(i.balance_cents)}</td><td><button class="sm" data-inv="${i.id}">Details</button> ${i.balance_cents>0?`<button class="sm" data-pay="${i.id}" data-bal="${i.balance_cents}">Record payment</button>`:''}</td></tr>`).join('')||'<tr><td colspan="8" class="mut">No invoices yet. Create one from a customer credit sale.</td></tr>'}
+  </table></div><div id="idetail"></div></div>`;
+  $('#idue').value=new Date(Date.now()+14*86400000).toISOString().slice(0,10);
+  $('#if').onsubmit=async e=>{e.preventDefault();if(!eligible.length)return;try{await api('/invoices',{method:'POST',body:{sale_id:+$('#isale').value,due_date:$('#idue').value}});toast('Invoice created');invoicesV()}catch(x){toast(x.message,1)}};
+  document.querySelectorAll('[data-inv]').forEach(b=>b.onclick=async()=>{try{const d=await api('/invoices/'+b.dataset.inv);const i=d.invoice;
+    $('#idetail').innerHTML=`<div class="rcpt"><b>Invoice #${i.id}</b> · ${esc(i.customer_name)}<br>Due ${esc(i.due_date)} · ${esc(i.status)}<br>Total ${money(i.total_cents)} · Paid ${money(i.paid_cents)} · Balance ${money(i.balance_cents)}<hr>
+    <b>Payments</b><br>${d.payments.map(p=>`${esc(p.received_at)} · ${esc(p.payment_method)} · ${money(p.amount_cents)} ${p.reference?'· '+esc(p.reference):''}`).join('<br>')||'No payments recorded'}</div>`;
+  }catch(x){toast(x.message,1)}});
+  document.querySelectorAll('[data-pay]').forEach(b=>b.onclick=async()=>{const amount=prompt('Payment amount (KES). Outstanding: '+money(+b.dataset.bal));if(amount===null)return;const amount_cents=cents(amount);if(!amount_cents)return toast('Enter a valid amount',1);const method=prompt('Payment method: cash, card, mobile or bank','cash');if(!method)return;const reference=prompt('Payment reference (optional)','')||null;try{await api('/invoices/'+b.dataset.pay+'/payments',{method:'POST',body:{amount_cents,payment_method:method.trim().toLowerCase(),reference}});toast('Payment recorded');invoicesV()}catch(x){toast(x.message,1)}});
+}
+
+/* ---------- Supplier payables ---------- */
+async function payablesV(){
+  const [rows,pos,suppliers]=await Promise.all([api('/supplier-bills'),api('/purchase-orders'),api('/suppliers')]);
+  const eligible=pos.filter(p=>p.status==='received'&&!rows.some(b=>b.purchase_order_id===p.id));
+  const names=Object.fromEntries(suppliers.map(s=>[s.id,s.name]));
+  const outstanding=rows.reduce((n,b)=>n+b.balance_cents,0);
+  const overdue=rows.filter(b=>b.status==='overdue').length;
+  V().innerHTML=`<div class="stats"><div class="stat"><span>Supplier bills</span><b>${rows.length}</b></div><div class="stat"><span>Outstanding payables</span><b>${money(outstanding)}</b></div><div class="stat"><span>Overdue bills</span><b>${overdue}</b></div></div>
+  <form class="card cols" id="sbf"><div><h3>Create bill from received purchase order</h3>
+    <label>Received purchase order<select id="sbpo" required>${eligible.map(p=>`<option value="${p.id}">PO #${p.id} · ${esc(names[p.supplier_id]||'Supplier')} · ${money(p.total_cents)}</option>`).join('')}</select></label>
+  </div><div><label>Due date<input type="date" id="sbdue" required></label><button class="pri" ${eligible.length?'':'disabled'}>Create supplier bill</button></div></form>
+  <div class="card"><h3>Accounts payable register</h3><div style="overflow:auto"><table><tr><th>Bill</th><th>Supplier</th><th>Due</th><th>Status</th><th class="num">Total</th><th class="num">Paid</th><th class="num">Balance</th><th>Actions</th></tr>
+  ${rows.map(b=>`<tr><td>#${b.id}<br><small class="mut">PO #${b.purchase_order_id}</small></td><td>${esc(b.supplier_name)}</td><td>${esc(b.due_date)}</td><td><span class="${b.status==='overdue'?'short':b.status==='paid'?'bal':'over'}">${esc(b.status)}</span></td><td class="num">${money(b.total_cents)}</td><td class="num">${money(b.paid_cents)}</td><td class="num">${money(b.balance_cents)}</td><td><button class="sm" data-sbdetail="${b.id}">Details</button> ${b.balance_cents>0?`<button class="sm" data-sbpay="${b.id}" data-bal="${b.balance_cents}">Record payment</button>`:''}</td></tr>`).join('')||'<tr><td colspan="8" class="mut">No supplier bills yet.</td></tr>'}
+  </table></div><div id="sbdetail"></div></div>`;
+  $('#sbdue').value=new Date(Date.now()+30*86400000).toISOString().slice(0,10);
+  $('#sbf').onsubmit=async e=>{e.preventDefault();if(!eligible.length)return;try{await api('/supplier-bills',{method:'POST',body:{purchase_order_id:+$('#sbpo').value,due_date:$('#sbdue').value}});toast('Supplier bill created');payablesV()}catch(x){toast(x.message,1)}};
+  document.querySelectorAll('[data-sbdetail]').forEach(b=>b.onclick=async()=>{try{const d=await api('/supplier-bills/'+b.dataset.sbdetail),i=d.bill;
+    $('#sbdetail').innerHTML=`<div class="rcpt"><b>Supplier bill #${i.id}</b> · ${esc(i.supplier_name)}<br>Due ${esc(i.due_date)} · ${esc(i.status)}<br>Total ${money(i.total_cents)} · Paid ${money(i.paid_cents)} · Balance ${money(i.balance_cents)}<hr><b>Payments</b><br>${d.payments.map(p=>`${esc(p.paid_at)} · ${esc(p.payment_method)} · ${money(p.amount_cents)} ${p.reference?'· '+esc(p.reference):''}`).join('<br>')||'No payments recorded'}</div>`;
+  }catch(x){toast(x.message,1)}});
+  document.querySelectorAll('[data-sbpay]').forEach(b=>b.onclick=async()=>{const amount=prompt('Payment amount (KES). Outstanding: '+money(+b.dataset.bal));if(amount===null)return;const amount_cents=cents(amount);if(!amount_cents)return toast('Enter a valid amount',1);const method=prompt('Payment method: cash, card, mobile or bank','bank');if(!method)return;const reference=prompt('Payment reference (optional)','')||null;try{await api('/supplier-bills/'+b.dataset.sbpay+'/payments',{method:'POST',body:{amount_cents,payment_method:method.trim().toLowerCase(),reference}});toast('Supplier payment recorded');payablesV()}catch(x){toast(x.message,1)}});
+}
+
 /* ---------- POS ---------- */
 async function pos(){
   const [p,inv,cu,tl]=await Promise.all([api('/products'),api('/inventory'),api('/customers'),api('/till/current').catch(()=>({open:false}))]);
@@ -113,7 +165,7 @@ async function pos(){
   <div class="card"><h3>Cart</h3><div id="cart"></div>
   <label>Customer (optional)<select id="cust"><option value="">Walk-in</option>${custs.map(c=>`<option value="${c.id}">${esc(c.name)}</option>`).join('')}</select></label>
   <label>Discount<input id="disc" type="number" min="0" step="0.01" value="0"></label>
-  <label>Payment<select id="pay"><option>cash</option><option>card</option><option>mobile</option></select></label>
+  <label>Payment<select id="pay"><option>cash</option><option>card</option><option>mobile</option><option>credit</option></select></label>
   <div class="total"><span>Total</span><b id="tot">0.00</b></div>
   <button class="pri" id="chg">Charge</button><div id="rcpt"></div></div></div>`;
   $('#q').oninput=drawGrid;
@@ -186,12 +238,45 @@ async function stockV(){
   }
 }
 
+/* ---------- Warehouses ---------- */
+async function warehousesV(){
+  const [locations,products]=await Promise.all([api('/warehouses'),api('/products')]);
+  let selected=locations[0]?.id;
+  const drawStock=async id=>{
+    selected=+id;
+    const rows=await api('/warehouses/'+selected+'/stock');
+    $('#whstock').innerHTML=rows.map(x=>`<tr class="${x.on_hand<=x.reorder_level?'low':''}"><td>${esc(x.sku)}</td><td>${esc(x.name)}</td><td class="num">${x.on_hand}</td><td class="num">${x.reorder_level}</td></tr>`).join('')||'<tr><td colspan="4" class="mut">No products found</td></tr>';
+  };
+  V().innerHTML=`<div class="cols"><div class="card"><h3>Warehouse locations</h3>
+    <label>View stock at<select id="whsel">${locations.map(w=>`<option value="${w.id}">${esc(w.name)}${w.is_default?' · Main':''}</option>`).join('')}</select></label>
+    <div style="overflow:auto"><table><tr><th>SKU</th><th>Product</th><th class="num">On hand</th><th class="num">Reorder</th></tr><tbody id="whstock"></tbody></table></div>
+    </div><div class="card"><h3>Transfer stock</h3>
+    <form id="whtransfer"><label>Product<select id="whtprod">${products.map(p=>`<option value="${p.id}">${esc(p.name)} · ${esc(p.sku)}</option>`).join('')}</select></label>
+    <label>From<select id="whfrom">${locations.map(w=>`<option value="${w.id}">${esc(w.name)}</option>`).join('')}</select></label>
+    <label>To<select id="whto">${locations.map(w=>`<option value="${w.id}">${esc(w.name)}</option>`).join('')}</select></label>
+    <label>Quantity<input id="whqty" type="number" min="1" step="1" required></label>
+    <label>Note (optional)<input id="whnote" maxlength="240"></label><button class="pri">Transfer stock</button></form></div></div>
+    <div class="card"><h3>Add warehouse</h3><form id="whnew" class="cols"><label>Warehouse name<input id="whname" maxlength="100" required></label><label>Address (optional)<input id="whaddress" maxlength="240"></label><button class="pri">Add location</button></form></div>`;
+  if(locations.length>1)$('#whto').value=locations[1].id;
+  $('#whsel').onchange=()=>drawStock($('#whsel').value);
+  $('#whfrom').onchange=()=>{if($('#whfrom').value===$('#whto').value){const other=locations.find(w=>w.id!==+$('#whfrom').value);if(other)$('#whto').value=other.id}};
+  $('#whtransfer').onsubmit=async e=>{e.preventDefault();try{
+    await api('/inventory/transfers',{method:'POST',body:{product_id:+$('#whtprod').value,from_warehouse_id:+$('#whfrom').value,to_warehouse_id:+$('#whto').value,qty:+$('#whqty').value,note:$('#whnote').value||null}});
+    toast('Stock transferred');$('#whqty').value='';drawStock($('#whsel').value);
+  }catch(x){toast(x.message,1)}};
+  $('#whnew').onsubmit=async e=>{e.preventDefault();try{
+    await api('/warehouses',{method:'POST',body:{name:$('#whname').value,address:$('#whaddress').value||null}});
+    toast('Warehouse added');warehousesV();
+  }catch(x){toast(x.message,1)}};
+  if(selected)await drawStock(selected);
+}
+
 /* ---------- Dashboard ---------- */
 async function dash(){
-  const [s,low]=await Promise.all([api('/reports/summary'),api('/inventory/low-stock')]);
+  const [s,low,ex]=await Promise.all([api('/reports/summary'),api('/inventory/low-stock'),api('/expenses/summary')]);
   const st=(l,v)=>`<div class="stat"><span>${l}</span><b>${v}</b></div>`;
   V().innerHTML=`<div class="stats">${st('Sales today',s.sales_today)}${st('Net revenue today',money(s.net_revenue_today_cents))}${st('Net revenue total',money(s.net_revenue_total_cents))}
-   ${st('Refunds total',money(s.refunds_total_cents))}${st('Inventory value',money(s.inventory_value_cents))}${st('Low-stock items',s.low_stock_items)}${st('Open POs',s.open_purchase_orders)}</div>
+   ${st('Refunds total',money(s.refunds_total_cents))}${st('Expenses today',money(ex.expenses_today_cents))}${st('Expenses total',money(ex.expenses_total_cents))}${st('Inventory value',money(s.inventory_value_cents))}${st('Low-stock items',s.low_stock_items)}${st('Open POs',s.open_purchase_orders)}</div>
    <div class="cols"><div class="card"><h3>Top products</h3>${s.top_products.map(t=>`<div class="row"><span>${esc(t.name)}</span><span class="mut">${t.units} sold</span><b>${money(t.revenue_cents)}</b></div>`).join('')||'<p class="mut">No sales yet</p>'}</div>
    <div class="card"><h3>Low stock</h3>${low.map(i=>`<div class="row"><span>${esc(i.name)}</span><b>${i.on_hand}</b></div>`).join('')||'<p class="mut">Nothing low</p>'}</div></div>`;
 }
@@ -286,6 +371,82 @@ async function till(){
       (d.session.note?`<p>Note: ${esc(d.session.note)}</p>`:'')}catch(x){toast(x.message,1)}});
 }
 
+/* ---------- Transactions ---------- */
+async function transactionsV(){
+  const rows=await api('/transactions');
+  V().innerHTML=`<div class="card"><h3>Transaction history</h3><label>Search by transaction number, date or payment method<input id="txq" placeholder="Search transactions"></label>
+  <div id="txrows"></div><div id="txdetail"></div></div>`;
+  const draw=()=>{
+    const q=$('#txq').value.toLowerCase();
+    const found=rows.filter(s=>(String(s.id)+' '+s.created_at+' '+s.payment_method+' '+money(s.total_cents)).toLowerCase().includes(q));
+    $('#txrows').innerHTML=`<table><tr><th>Receipt</th><th>Date (UTC)</th><th>Payment</th><th class="num">Amount</th><th></th></tr>`+
+      found.map(s=>`<tr><td>#${s.id}</td><td>${esc(s.created_at)}</td><td>${esc(s.payment_method)}</td><td class="num">${money(s.total_cents)}</td><td><button class="sm" data-tx="${s.id}">View</button></td></tr>`).join('')+
+      `</table><p class="mut">${found.length} of ${rows.length} recent transactions</p>`+(found.length?'':'<p class="mut">No matching transactions</p>');
+    document.querySelectorAll('[data-tx]').forEach(b=>b.onclick=async()=>{
+      try{const d=await api('/sales/'+b.dataset.tx),p=await api('/products'),P=Object.fromEntries(p.map(x=>[x.id,x.name]));
+        $('#txdetail').innerHTML=`<div class="rcpt"><h3>Transaction #${d.id}</h3><p>${esc(d.created_at)} · ${esc(d.payment_method)}</p>`+
+          d.lines.map(l=>`<div class="row"><span>${esc(P[l.product_id]||('Product '+l.product_id))} × ${l.qty}</span><b>${money(l.qty*l.unit_price_cents)}</b></div>`).join('')+
+          `<div class="row"><span>Subtotal</span><b>${money(d.subtotal_cents)}</b></div>`+
+          `<div class="row"><span>Discount</span><b>−${money(d.discount_cents)}</b></div>`+
+          `<div class="total"><span>Total paid</span><b>${money(d.total_cents)}</b></div><button class="sm noprint" id="txprint">Print receipt</button></div>`;
+        $('#txprint').onclick=()=>window.print();
+      }catch(e){toast(e.message,1)}
+    });
+  };
+  $('#txq').oninput=draw;draw();
+}
+
+/* ---------- Staff shifts ---------- */
+const durationText=s=>{if(s==null)return 'In progress';const h=Math.floor(s/3600),m=Math.floor((s%3600)/60);return h+'h '+m+'m'};
+async function shiftsV(){
+  const [cur,mine]=await Promise.all([api('/shifts/current'),api('/shifts/mine')]);
+  const all=isMgr()?await api('/shifts'):[];
+  const rows=(list,withUser)=>`<table><tr><th>#</th>${withUser?'<th>Staff member</th>':''}<th>Started (UTC)</th><th>Ended (UTC)</th><th>Duration</th><th>Notes</th></tr>`+
+    list.map(s=>`<tr><td>${s.id}</td>${withUser?`<td>${esc(s.username)}</td>`:''}<td>${esc(s.started_at)}</td><td>${s.ended_at?esc(s.ended_at):'<span class="bal">Active</span>'}</td><td>${durationText(s.duration_seconds)}</td><td>${esc([s.start_note,s.end_note].filter(Boolean).join(' / ')||'—')}</td></tr>`).join('')+
+    `</table>`+(list.length?'':'<p class="mut">No shifts recorded yet.</p>');
+  V().innerHTML=`<div class="cols"><div class="card"><h3>My shift</h3>`+
+    (cur.open?`<p class="bal"><b>Clocked in</b></p><p>Started: ${esc(cur.shift.started_at)} UTC</p><p class="mut">Keep this page open only when needed; your shift remains recorded if you sign out.</p>
+      <form id="shiftend"><label>Clock-out note (optional)<input id="shiftendnote" placeholder="Handover or closing note"></label><button class="pri">Clock out</button></form>`:
+      `<p class="mut">You are not currently clocked in.</p><form id="shiftstart"><label>Clock-in note (optional)<input id="shiftstartnote" placeholder="Opening note"></label><button class="pri">Clock in</button></form>`)+
+    `</div><div class="card"><h3>Shift records</h3>${rows(mine,false)}</div></div>`+
+    (isMgr()?`<div class="card"><h3>All staff shifts</h3>${rows(all,true)}</div>`:'');
+  if(!cur.open)$('#shiftstart').onsubmit=async e=>{e.preventDefault();try{await api('/shifts/start',{method:'POST',body:{note:$('#shiftstartnote').value||null}});toast('Shift started');shiftsV()}catch(x){toast(x.message,1)}};
+  else $('#shiftend').onsubmit=async e=>{e.preventDefault();try{const r=await api('/shifts/end',{method:'POST',body:{note:$('#shiftendnote').value||null}});toast('Shift ended · '+durationText(r.duration_seconds));shiftsV()}catch(x){toast(x.message,1)}};
+}
+
+/* ---------- Expenses ---------- */
+async function expensesV(){
+  const [rows,totals]=await Promise.all([api('/expenses?limit=300'),api('/expenses/summary')]);
+  const categories=[...new Set(['Rent','Utilities','Transport','Salaries','Supplies','Repairs','Marketing','Other',...rows.map(x=>x.category)])];
+  const draw=list=>{
+    $('#exrows').innerHTML=list.map(x=>`<tr><td>#${x.id}</td><td>${esc(x.created_at)}</td><td>${esc(x.category)}</td><td>${esc(x.description)}</td><td>${esc(x.username)}</td><td>${esc(x.payment_method)}</td><td class="num">${money(x.amount_cents)}</td><td>${esc(x.reference||'—')}</td></tr>`).join('')||'<tr><td colspan="8" class="mut">No expenses recorded.</td></tr>';
+    $('#excount').textContent=list.length+' records shown';
+  };
+  V().innerHTML=`<div class="stats"><div class="stat"><span>Expenses today</span><b>${money(totals.expenses_today_cents)}</b></div><div class="stat"><span>All-time expenses</span><b>${money(totals.expenses_total_cents)}</b></div><div class="stat"><span>Expense records</span><b>${totals.expense_count}</b></div></div>
+  <div class="cols"><form class="card" id="exform"><h3>Record business expense</h3>
+    <label>Category<select id="excat">${categories.map(x=>`<option>${esc(x)}</option>`).join('')}</select></label>
+    <label>Description<input id="exdesc" maxlength="500" required placeholder="What was this expense for?"></label>
+    <label>Amount<input id="examount" type="number" min="0.01" step="0.01" required></label>
+    <label>Paid using<select id="expay"><option value="cash">Cash</option><option value="card">Card</option><option value="mobile">Mobile money</option><option value="bank">Bank transfer</option></select></label>
+    <label>Reference (optional)<input id="exref" maxlength="120" placeholder="Receipt or invoice number"></label>
+    <button class="pri">Save expense</button></form>
+  <div class="card"><h3>Filter expenses</h3><label>From<input type="date" id="exfrom"></label><label>To<input type="date" id="exto"></label>
+    <label>Category<select id="exfilter"><option value="">All categories</option>${categories.map(x=>`<option>${esc(x)}</option>`).join('')}</select></label>
+    <button class="sm" id="exapply">Apply filters</button> <button class="sm" id="exclear">Clear</button>
+    <p class="mut" id="excount"></p></div></div>
+  <div class="card"><h3>Expense register</h3><div style="overflow:auto"><table><tr><th>#</th><th>Date (UTC)</th><th>Category</th><th>Description</th><th>Recorded by</th><th>Payment</th><th class="num">Amount</th><th>Reference</th></tr><tbody id="exrows"></tbody></table></div></div>`;
+  draw(rows);
+  $('#exform').onsubmit=async e=>{e.preventDefault();try{
+    await api('/expenses',{method:'POST',body:{category:$('#excat').value,description:$('#exdesc').value,amount_cents:cents($('#examount').value),payment_method:$('#expay').value,reference:$('#exref').value||null}});
+    toast('Expense recorded');expensesV();
+  }catch(x){toast(x.message,1)}};
+  $('#exapply').onclick=async()=>{try{
+    const q=new URLSearchParams();if($('#exfrom').value)q.set('from',$('#exfrom').value);if($('#exto').value)q.set('to',$('#exto').value);if($('#exfilter').value)q.set('category',$('#exfilter').value);
+    draw(await api('/expenses?'+q.toString()));
+  }catch(x){toast(x.message,1)}};
+  $('#exclear').onclick=()=>expensesV();
+}
+
 /* ---------- Reports ---------- */
 const isoDay=d=>d.toISOString().slice(0,10);   // UTC days, same as the server
 async function download(path,name){
@@ -297,7 +458,7 @@ async function download(path,name){
 async function reportsV(){
   V().innerHTML=`<div class="card"><div class="cols"><label>From<input type="date" id="rf"></label><label>To<input type="date" id="rt"></label></div>
    <div class="qk"><button class="sm" data-k="0">Today</button><button class="sm" data-k="6">Last 7 days</button><button class="sm" data-k="29">Last 30 days</button><button class="sm" data-k="m">This month</button>
-   <button class="sm" id="dls">Download sales CSV</button><button class="sm" id="dli">Download inventory CSV</button></div></div><div id="rep"></div>`;
+   <button class="sm" id="dls">Download sales CSV</button><button class="sm" id="dli">Download inventory CSV</button><button class="sm" id="dle">Download expenses CSV</button></div></div><div id="rep"></div>`;
   const load=async()=>{
     try{
       const r=await api('/reports/range?from='+encodeURIComponent($('#rf').value)+'&to='+encodeURIComponent($('#rt').value));
@@ -308,16 +469,18 @@ async function reportsV(){
   $('#rf').onchange=load;$('#rt').onchange=load;
   $('#dls').onclick=()=>download('/reports/export/sales.csv?from='+$('#rf').value+'&to='+$('#rt').value,'sales_'+$('#rf').value+'_'+$('#rt').value+'.csv').catch(e=>toast(e.message,1));
   $('#dli').onclick=()=>download('/reports/export/inventory.csv','inventory.csv').catch(e=>toast(e.message,1));
+  $('#dle').onclick=()=>download('/reports/export/expenses.csv?from='+$('#rf').value+'&to='+$('#rt').value,'expenses_'+$('#rf').value+'_'+$('#rt').value+'.csv').catch(e=>toast(e.message,1));
   load();
 }
 function draw(r){
   const t=r.totals,st=(l,v)=>`<div class="stat"><span>${l}</span><b>${v}</b></div>`;
   const max=Math.max(1,...r.daily.map(d=>Math.abs(d.net_cents)));
   const tbl=(head,rows)=>`<table><tr>${head.map(x=>`<th>${x}</th>`).join('')}</tr>${rows||'<tr><td class="mut" colspan="9">No data</td></tr>'}</table>`;
-  $('#rep').innerHTML=`<div class="stats">${st('Sales',t.sales)}${st('Net revenue',money(t.net_cents))}${st('Before discounts',money(t.gross_cents))}${st('Discounts',money(t.discount_cents))}${st('Refunds',money(t.refunds_cents))}${st('Units sold',t.units)}${st('Average sale',money(t.sales?Math.round(t.sales_total_cents/t.sales):0))}</div>
+  $('#rep').innerHTML=`<div class="stats">${st('Sales',t.sales)}${st('Net revenue',money(t.net_cents))}${st('Before discounts',money(t.gross_cents))}${st('Discounts',money(t.discount_cents))}${st('Refunds',money(t.refunds_cents))}${st('Operating expenses',money(t.expenses_cents))}${st('After expenses',money(t.profit_after_expenses_cents))}${st('Units sold',t.units)}${st('Average sale',money(t.sales?Math.round(t.sales_total_cents/t.sales):0))}</div>
   <div class="card"><h3>Net revenue by day</h3>${r.daily.map(d=>`<div class="row"><span class="dt">${esc(d.date)}</span><div class="bar"><i class="${d.net_cents<0?'neg':''}" style="width:${Math.round(Math.abs(d.net_cents)/max*100)}%"></i></div><span class="mut">${d.sales} sale${d.sales===1?'':'s'}${d.refunds_cents?` · refunds ${money(d.refunds_cents)}`:''}</span><b>${money(d.net_cents)}</b></div>`).join('')||'<p class="mut">No activity in this range</p>'}</div>
   <div class="cols"><div class="card"><h3>By payment</h3>${tbl(['Method','Sales','Revenue'],r.by_payment.map(p=>`<tr><td>${esc(p.method)}</td><td>${p.sales}</td><td>${money(p.revenue_cents)}</td></tr>`).join(''))}</div>
   <div class="card"><h3>By cashier</h3>${tbl(['Cashier','Sales','Revenue'],r.by_cashier.map(p=>`<tr><td>${esc(p.username)}</td><td>${p.sales}</td><td>${money(p.revenue_cents)}</td></tr>`).join(''))}</div></div>
+  <div class="card"><h3>Expenses by category</h3>${tbl(['Category','Amount'],r.expenses_by_category.map(p=>`<tr><td>${esc(p.category)}</td><td>${money(p.amount_cents)}</td></tr>`).join(''))}</div>
   <div class="card"><h3>Products sold <span class="mut">(revenue before discounts)</span></h3>${tbl(['SKU','Product','Units','Revenue'],r.by_product.map(p=>`<tr><td>${esc(p.sku)}</td><td>${esc(p.name)}</td><td>${p.units}</td><td>${money(p.revenue_cents)}</td></tr>`).join(''))}</div>
   <p class="mut">Days are UTC. Sales count on the day sold; refunds on the day given.</p>`;
 }
@@ -353,7 +516,7 @@ function section(kind,title,rows){
 }
 
 /* ---------- Audit log (admin) ---------- */
-const AUDIT_ACTIONS=['login','login.failed','product.create','product.update','stock.adjust','po.create','po.receive','sale.return','user.create','user.deactivate','user.activate','user.password_change','user.password_change_failed','user.password_reset','till.open','till.movement','till.close','till.force_close'];
+const AUDIT_ACTIONS=['login','login.failed','warehouse.create','stock.transfer','invoice.create','invoice.payment','supplier_bill.create','supplier_bill.payment','product.create','product.update','stock.adjust','po.create','po.receive','sale.return','user.create','user.deactivate','user.activate','user.password_change','user.password_change_failed','user.password_reset','till.open','till.movement','till.close','till.force_close'];
 async function auditV(){
   V().innerHTML=`<div class="card"><div class="cols"><label>From<input type="date" id="au1"></label><label>To<input type="date" id="au2"></label>
    <label>Action<select id="au3"><option value="">All actions</option>${AUDIT_ACTIONS.map(a=>`<option>${a}</option>`).join('')}</select></label>

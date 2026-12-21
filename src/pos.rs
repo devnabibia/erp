@@ -43,8 +43,8 @@ pub async fn checkout(State(db): State<Db>, Extension(user): Extension<AuthUser>
     if req.lines.is_empty() {
         return Err(AppError::BadRequest("cart is empty".into()));
     }
-    if !["cash", "card", "mobile"].contains(&req.payment_method.as_str()) {
-        return Err(AppError::BadRequest("payment_method must be cash, card or mobile".into()));
+    if !["cash", "card", "mobile", "credit"].contains(&req.payment_method.as_str()) {
+        return Err(AppError::BadRequest("payment_method must be cash, card, mobile or credit".into()));
     }
     if req.discount_cents < 0 {
         return Err(AppError::BadRequest("discount must be >= 0".into()));
@@ -62,6 +62,7 @@ pub async fn checkout(State(db): State<Db>, Extension(user): Extension<AuthUser>
         .bind(req.customer_id).bind(user.id).bind(session_id).bind(&req.payment_method)
         .fetch_one(&mut *tx).await?;
 
+    let warehouse_id:i64=sqlx::query_scalar("SELECT id FROM warehouses WHERE is_default=TRUE AND active=TRUE").fetch_one(&mut *tx).await?;
     let mut subtotal = 0i64;
     // Lock products in a stable order so concurrent checkouts cannot deadlock or oversell.
     let mut ordered: Vec<&CartLine> = req.lines.iter().collect();
@@ -75,15 +76,15 @@ pub async fn checkout(State(db): State<Db>, Extension(user): Extension<AuthUser>
                 .bind(l.product_id).fetch_optional(&mut *tx).await?
                 .ok_or_else(|| AppError::BadRequest(format!("unknown product {}", l.product_id)))?;
         // Counts earlier lines of this cart too, since their movements are already inserted.
-        let on_hand: i64 = sqlx::query_scalar("SELECT COALESCE(SUM(qty),0)::BIGINT FROM stock_movements WHERE product_id=$1")
-            .bind(l.product_id).fetch_one(&mut *tx).await?;
+        let on_hand: i64 = sqlx::query_scalar("SELECT COALESCE(SUM(qty),0)::BIGINT FROM stock_movements WHERE product_id=$1 AND warehouse_id=$2")
+            .bind(l.product_id).bind(warehouse_id).fetch_one(&mut *tx).await?;
         if on_hand < l.qty {
             return Err(AppError::Conflict(format!("insufficient stock for {name}: {on_hand} available")));
         }
         sqlx::query("INSERT INTO sale_lines (sale_id, product_id, qty, unit_price_cents) VALUES ($1,$2,$3,$4)")
             .bind(sale_id).bind(l.product_id).bind(l.qty).bind(price).execute(&mut *tx).await?;
-        sqlx::query("INSERT INTO stock_movements (product_id, qty, kind, ref_id) VALUES ($1,$2, 'sale', $3)")
-            .bind(l.product_id).bind(-l.qty).bind(sale_id).execute(&mut *tx).await?;
+        sqlx::query("INSERT INTO stock_movements (product_id, warehouse_id, qty, kind, ref_id) VALUES ($1,$2,$3, 'sale', $4)")
+            .bind(l.product_id).bind(warehouse_id).bind(-l.qty).bind(sale_id).execute(&mut *tx).await?;
         subtotal += price * l.qty;
     }
     if req.discount_cents > subtotal {
