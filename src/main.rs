@@ -118,7 +118,10 @@ async fn main() -> anyhow::Result<()> {
         }
     });
 
-    let addr = std::env::var("BIND").unwrap_or_else(|_| "0.0.0.0:3000".into());
+    // Vercel assigns a per-instance PORT; BIND remains available for local/container deployments.
+    let addr = std::env::var("BIND").or_else(|_| {
+        std::env::var("PORT").map(|port| format!("0.0.0.0:{port}"))
+    }).unwrap_or_else(|_| "0.0.0.0:3000".into());
     let listener = tokio::net::TcpListener::bind(&addr).await?;
     println!("ERP listening on http://{addr}");
     axum::serve(listener, app.into_make_service_with_connect_info::<std::net::SocketAddr>()).await?;
