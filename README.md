@@ -2,7 +2,7 @@
 
 **Putting this on the internet? Read [GOING-LIVE.md](GOING-LIVE.md) first**: HTTPS proxy, database roles, backups, and what is and isn't protected.
 
-Rust ERP backend: **inventory, purchasing, POS, returns, reports** with a built-in web UI. Axum + SQLx + PostgreSQL.
+Rust ERP backend: **inventory, purchasing, POS, transaction history, staff shifts, returns, reports** with a built-in web UI. Axum + SQLx + PostgreSQL.
 
     docker compose up -d                       # local Postgres (or use your own)
     ADMIN_PASSWORD='choose-one' cargo run      # http://0.0.0.0:3000
@@ -22,7 +22,8 @@ on-hand = SUM(qty). Purchases, sales and adjustments all write to it, inside tra
 | Master data | `PATCH /customers/:id`, `PATCH /suppliers/:id` (manager; `""` clears email/phone), `GET /customers/:id/sales` (manager), `POST/GET /products`, `GET /products/:id`, `PATCH /products/:id` (manager), `GET /products/by-barcode/:code`, `POST/GET /suppliers`, `POST/GET /customers` |
 | Inventory | `GET /inventory`, `GET /inventory/low-stock`, `POST /inventory/adjust` |
 | Purchasing | `POST/GET /purchase-orders`, `GET /purchase-orders/:id`, `POST /purchase-orders/:id/receive` |
-| POS | `POST /sales` (checkout), `GET /sales`, `GET /sales/:id` (receipt) |
+| POS and transactions | `POST /sales` (checkout), `GET /sales`, `GET /sales/:id` (receipt); all staff can use `GET /transactions` and the Transactions tab to review recent receipts. |
+| Staff shifts | `POST /shifts/start`, `POST /shifts/end`, `GET /shifts/current`, `GET /shifts/mine`; managers: `GET /shifts`, `GET /shifts/:id`. One active shift per staff account; clock-in/out notes and elapsed duration are recorded and audited. |
 | Returns (manager) | `POST /sales/:id/returns` (restocks + refund), `GET /sales/:id/returns` |
 | Till | `POST /till/open`, `GET /till/current`, `POST /till/movements`, `POST /till/close`, `GET /till/mine`; managers: `GET /till/sessions`, `GET /till/sessions/:id`, `POST /till/sessions/:id/force-close` |
 | Audit (admin) | `GET /audit?from=&to=&action=&entity=&username=&before=&limit=` (newest first, page with `next_before`) |
@@ -51,7 +52,7 @@ Example checkout (needs `-H "Authorization: Bearer $TOKEN"`):
 
 ## Audit log
 
-The Audit tab (admin only) is a searchable record of who did what and when, with filters for dates, action and user.
+The Audit tab (admin only) is a searchable record of who did what and when, with filters for dates, action and user. Shift clock-ins and clock-outs are included.
 Recorded: sign-ins and failed sign-ins, product creation and each field changed (old -> new, so price changes are
 visible), stock adjustments (before/after), purchase orders created and received, refunds, user creation / deactivation /
 reactivation, password changes and resets (never the passwords themselves), and till open / cash in-out / close /
@@ -126,4 +127,4 @@ Tested: 60 parallel checkouts against 46 in stock -> exactly 46 succeed.
 
 A SQLite version (zero setup, single file) is kept in `erp-rs-sqlite.zip`.
 
-Next modules to add: user management screen, migrations, multi-warehouse, accounting (GL/invoices), tax, reporting UI.
+Next modules to add: multi-warehouse, accounting (GL/invoices), tax, and tenant isolation.
