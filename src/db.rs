@@ -17,7 +17,9 @@ pub const TODAY: &str = "to_char(now() AT TIME ZONE 'UTC', 'YYYY-MM-DD')";
 /// Supabase's pooler does not reliably apply URL search_path options, so set it on connect.
 fn app_pool() -> PgPoolOptions {
     PgPoolOptions::new()
-        .max_connections(10)
+        .max_connections(1)
+        .acquire_timeout(std::time::Duration::from_secs(8))
+        .idle_timeout(Some(std::time::Duration::from_secs(30)))
         .after_connect(|conn, _meta| Box::pin(async move {
             sqlx::query("SET search_path TO erp")
                 .execute(conn)
