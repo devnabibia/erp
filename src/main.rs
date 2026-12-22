@@ -1,4 +1,5 @@
 mod audit;
+mod branches;
 mod auth;
 mod db;
 mod error;
@@ -97,6 +98,9 @@ async fn main() -> anyhow::Result<()> {
         .route("/inventory/low-stock", get(inventory::low_stock))
         .route("/inventory/movements", get(inventory::movements))
         .route("/inventory/adjust", post(inventory::adjust))
+        .route("/branches", get(branches::list).post(branches::create))
+        .route("/branches/:id/stock", get(branches::stock))
+        .route("/stock-transfers", post(branches::transfer).get(branches::transfers))
         .route(
             "/purchase-orders",
             post(purchasing::create).get(purchasing::list),
