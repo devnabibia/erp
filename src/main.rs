@@ -26,6 +26,36 @@ use axum::{
     Router,
 };
 
+/// Readiness check: a live process is not ready until its database and latest
+/// purchase-receiving schema are available to the restricted runtime role.
+async fn health(
+    State(db): State<db::Db>,
+) -> (axum::http::StatusCode, &'static str) {
+    let ready = sqlx::query_scalar::<_, bool>(
+        "SELECT to_regclass('erp.users') IS NOT NULL
+            AND to_regclass('erp.products') IS NOT NULL
+            AND to_regclass('erp.purchase_order_lines') IS NOT NULL
+            AND EXISTS (
+                SELECT 1 FROM information_schema.columns
+                WHERE table_schema='erp'
+                  AND table_name='purchase_order_lines'
+                  AND column_name='received_qty'
+            )",
+    )
+    .fetch_one(&db)
+    .await
+    .unwrap_or(false);
+
+    if ready {
+        (axum::http::StatusCode::OK, "ok")
+    } else {
+        (
+            axum::http::StatusCode::SERVICE_UNAVAILABLE,
+            "database schema is not ready",
+        )
+    }
+}
+
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
     if std::env::args().nth(1).as_deref() == Some("migrate") {
@@ -145,7 +175,7 @@ async fn main() -> anyhow::Result<()> {
             "/",
             get(|| async { axum::response::Html(security::INDEX_HTML) }),
         )
-        .route("/health", get(|| async { "ok" }))
+        .route("/health", get(health))
         .route("/login", post(auth::login))
         .route("/admin/recovery", post(auth::recover_admin_password))
         .merge(staff)
