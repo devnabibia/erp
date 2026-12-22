@@ -19,7 +19,7 @@ def request(path, method="GET", payload=None, token=None):
     req = urllib.request.Request(BASE + path, data=data, headers=headers, method=method)
     with urllib.request.urlopen(req, timeout=5) as response:
         body = response.read()
-        return json.loads(body) if body else None
+        if not body:\n            return None\n        try:\n            return json.loads(body)\n        except json.JSONDecodeError:\n            return body.decode()
 
 
 deadline = time.monotonic() + 45
