@@ -25,39 +25,48 @@ pub async fn summary(
 ) -> Result<Json<Value>> {
     let summary: Value = sqlx::query_scalar(
         r#"
-        WITH stock_totals AS MATERIALIZED (
+        WITH today AS (
+            SELECT to_char(now() AT TIME ZONE 'UTC', 'YYYY-MM-DD') AS day
+        ),
+        stock_totals AS MATERIALIZED (
             SELECT p.id, p.cost_cents, p.reorder_level,
                    COALESCE(SUM(m.qty),0)::BIGINT AS on_hand
             FROM products p
             LEFT JOIN stock_movements m ON m.product_id=p.id
             WHERE p.active
             GROUP BY p.id
+        ),
+        sales_totals AS MATERIALIZED (
+            SELECT COUNT(*)::BIGINT AS sales_total,
+                   COALESCE(SUM(s.total_cents),0)::BIGINT AS revenue_total_cents,
+                   COUNT(*) FILTER (WHERE LEFT(s.created_at,10)=today.day)::BIGINT AS sales_today,
+                   COALESCE(SUM(s.total_cents) FILTER (WHERE LEFT(s.created_at,10)=today.day),0)::BIGINT AS revenue_today_cents
+            FROM sales s CROSS JOIN today
+        ),
+        refund_totals AS MATERIALIZED (
+            SELECT COALESCE(SUM(r.refund_cents) FILTER (WHERE LEFT(r.created_at,10)=today.day),0)::BIGINT AS refunds_today_cents,
+                   COALESCE(SUM(r.refund_cents),0)::BIGINT AS refunds_total_cents
+            FROM sale_returns r CROSS JOIN today
+        ),
+        selected_branch AS MATERIALIZED (
+            SELECT id FROM branches
+            WHERE active AND ($1::BIGINT IS NULL OR id=$1)
+            ORDER BY id LIMIT 1
         )
         SELECT jsonb_build_object(
-            'sales_today', (SELECT COUNT(*) FROM sales WHERE LEFT(created_at,10) = to_char(now() AT TIME ZONE 'UTC', 'YYYY-MM-DD')),
-            'revenue_today_cents', (SELECT COALESCE(SUM(total_cents),0)::BIGINT FROM sales WHERE LEFT(created_at,10) = to_char(now() AT TIME ZONE 'UTC', 'YYYY-MM-DD')),
-            'sales_total', (SELECT COUNT(*) FROM sales),
-            'revenue_total_cents', (SELECT COALESCE(SUM(total_cents),0)::BIGINT FROM sales),
+            'sales_today', sales_totals.sales_today,
+            'revenue_today_cents', sales_totals.revenue_today_cents,
+            'sales_total', sales_totals.sales_total,
+            'revenue_total_cents', sales_totals.revenue_total_cents,
+            'net_revenue_today_cents', sales_totals.revenue_today_cents - refund_totals.refunds_today_cents,
+            'net_revenue_total_cents', sales_totals.revenue_total_cents - refund_totals.refunds_total_cents,
+            'refunds_today_cents', refund_totals.refunds_today_cents,
+            'refunds_total_cents', refund_totals.refunds_total_cents,
             'inventory_value_cents', (
                 SELECT COALESCE(SUM(on_hand * cost_cents),0)::BIGINT FROM stock_totals
             ),
             'low_stock_items', (
                 SELECT COALESCE(SUM((on_hand <= reorder_level)::int),0)::BIGINT FROM stock_totals
-            ),
-            'refunds_today_cents', (
-                SELECT COALESCE(SUM(refund_cents),0)::BIGINT FROM sale_returns
-                WHERE LEFT(created_at,10) = to_char(now() AT TIME ZONE 'UTC', 'YYYY-MM-DD')
-            ),
-            'refunds_total_cents', (SELECT COALESCE(SUM(refund_cents),0)::BIGINT FROM sale_returns),
-            'net_revenue_today_cents', (
-                SELECT COALESCE((SELECT SUM(total_cents) FROM sales
-                    WHERE LEFT(created_at,10)=to_char(now() AT TIME ZONE 'UTC','YYYY-MM-DD')),0)::BIGINT
-                     - COALESCE((SELECT SUM(refund_cents) FROM sale_returns
-                    WHERE LEFT(created_at,10)=to_char(now() AT TIME ZONE 'UTC','YYYY-MM-DD')),0)::BIGINT
-            ),
-            'net_revenue_total_cents', (
-                SELECT COALESCE((SELECT SUM(total_cents) FROM sales),0)::BIGINT
-                     - COALESCE((SELECT SUM(refund_cents) FROM sale_returns),0)::BIGINT
             ),
             'open_purchase_orders', (SELECT COUNT(*) FROM purchase_orders WHERE status='open'),
             'top_products', COALESCE((
@@ -73,16 +82,12 @@ pub async fn summary(
             ), '[]'::jsonb),
             'branches', COALESCE((
                 SELECT jsonb_agg(jsonb_build_object(
-                    'id', id, 'code', code, 'name', name, 'address', address,
-                    'active', active, 'created_at', created_at
-                ) ORDER BY id)
-                FROM branches
+                    'id', b.id, 'code', b.code, 'name', b.name, 'address', b.address,
+                    'active', b.active, 'created_at', b.created_at
+                ) ORDER BY b.id)
+                FROM branches b
             ), '[]'::jsonb),
-            'selected_branch_id', (
-                SELECT id FROM branches
-                WHERE active AND ($1::BIGINT IS NULL OR id=$1)
-                ORDER BY id LIMIT 1
-            ),
+            'selected_branch_id', (SELECT id FROM selected_branch),
             'low_stock', COALESCE((
                 SELECT jsonb_agg(jsonb_build_object(
                     'id', id, 'sku', sku, 'name', name,
@@ -94,10 +99,9 @@ pub async fn summary(
                     FROM products p
                     LEFT JOIN stock_movements m
                       ON m.product_id=p.id
-                     AND m.branch_id=(
-                        SELECT id FROM branches
-                        WHERE active AND ($1::BIGINT IS NULL OR id=$1)
-                        ORDER BY id LIMIT 1
+                     AND (
+                        (SELECT id FROM selected_branch) IS NULL
+                        OR m.branch_id=(SELECT id FROM selected_branch)
                      )
                     WHERE p.active
                     GROUP BY p.id
@@ -105,6 +109,7 @@ pub async fn summary(
                 ) low
             ), '[]'::jsonb)
         )
+        FROM sales_totals CROSS JOIN refund_totals
         "#,
     )
     .bind(q.branch_id)
