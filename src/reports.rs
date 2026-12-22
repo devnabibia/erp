@@ -234,11 +234,12 @@ pub async fn sales_csv(State(db): State<Db>, Query(q): Query<RangeQ>) -> Result<
     Ok(csv(format!("sales_{from}_{to}.csv"), out))
 }
 
-pub async fn inventory_csv(State(db): State<Db>) -> Result<impl IntoResponse> {
+pub async fn inventory_csv(State(db): State<Db>, Query(q): Query<RangeQ>) -> Result<impl IntoResponse> {
+    if let Some(id)=q.branch_id { let ok: bool=sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM branches WHERE id=$1 AND active)").bind(id).fetch_one(&db).await?; if !ok { return Err(AppError::BadRequest("branch does not exist or is inactive".into())); } }
     let rows: Vec<(String, String, String, i64, i64, i64, i64)> = sqlx::query_as(
         "SELECT p.sku, p.name, COALESCE(p.barcode,''), COALESCE(SUM(m.qty),0)::BIGINT, p.reorder_level, p.cost_cents, p.price_cents \
-         FROM products p LEFT JOIN stock_movements m ON m.product_id = p.id WHERE p.active GROUP BY p.id ORDER BY p.name")
-        .fetch_all(&db).await?;
+         FROM products p LEFT JOIN stock_movements m ON m.product_id = p.id AND ($1::BIGINT IS NULL OR m.branch_id=$1) WHERE p.active GROUP BY p.id ORDER BY p.name")
+        .bind(q.branch_id).fetch_all(&db).await?;
     let mut out =
         String::from("sku,name,barcode,on_hand,reorder_level,unit_cost,unit_price,stock_value\n");
     for (sku, name, bc, on_hand, reorder, cost, price) in rows {
