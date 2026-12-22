@@ -26,8 +26,8 @@ pub async fn summary(
     let summary: Value = sqlx::query_scalar(
         r#"
         SELECT jsonb_build_object(
-            'sales_today', (SELECT COUNT(*) FROM sales WHERE LEFT(created_at,10) = ${TODAY}),
-            'revenue_today_cents', (SELECT COALESCE(SUM(total_cents),0)::BIGINT FROM sales WHERE LEFT(created_at,10) = ${TODAY}),
+            'sales_today', (SELECT COUNT(*) FROM sales WHERE LEFT(created_at,10) = to_char(now() AT TIME ZONE 'UTC', 'YYYY-MM-DD')),
+            'revenue_today_cents', (SELECT COALESCE(SUM(total_cents),0)::BIGINT FROM sales WHERE LEFT(created_at,10) = to_char(now() AT TIME ZONE 'UTC', 'YYYY-MM-DD')),
             'sales_total', (SELECT COUNT(*) FROM sales),
             'revenue_total_cents', (SELECT COALESCE(SUM(total_cents),0)::BIGINT FROM sales),
             'inventory_value_cents', (
@@ -46,7 +46,7 @@ pub async fn summary(
             ),
             'refunds_today_cents', (
                 SELECT COALESCE(SUM(refund_cents),0)::BIGINT FROM sale_returns
-                WHERE LEFT(created_at,10) = ${TODAY}
+                WHERE LEFT(created_at,10) = to_char(now() AT TIME ZONE 'UTC', 'YYYY-MM-DD')
             ),
             'refunds_total_cents', (SELECT COALESCE(SUM(refund_cents),0)::BIGINT FROM sale_returns),
             'open_purchase_orders', (SELECT COUNT(*) FROM purchase_orders WHERE status='open'),
