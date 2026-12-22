@@ -336,7 +336,7 @@ async function charge(){
     const cashReceived=$('#pay').value==='cash'?cents($('#cash-received').value||0):totals.total;
     const change=Math.max(0,cashReceived-receipt.total_cents);
     cart=[];$('#disc').value='0';$('#cash-received').value='';
-    await pos();
+    drawCart();drawGrid();
     $('#rcpt').innerHTML='<div class="rcpt"><h3>Nabibia ERP · Receipt #'+receipt.id+'</h3>'+
       '<p class="mut">'+esc(receipt.created_at)+' · '+esc(receipt.payment_method)+'</p>'+
       receipt.lines.map(line=>'<div class="row"><span>'+esc(productNames[line.product_id]||('Product '+line.product_id))+' × '+line.qty+'</span><b>'+money(line.qty*line.unit_price_cents)+'</b></div>').join('')+
@@ -346,6 +346,7 @@ async function charge(){
       (receipt.payment_method==='cash'?'<div class="row"><span>Cash received</span><b>'+money(cashReceived)+'</b></div><div class="row"><span>Change</span><b>'+money(change)+'</b></div>':'')+
       '<button class="sm noprint" id="prt" type="button">Print receipt</button></div>';
     $('#prt').onclick=()=>window.print();toast('Sale recorded successfully');
+    api('/branches/'+activeBranch+'/stock').then(rows=>{stock=Object.fromEntries(rows.map(i=>[i.product_id,i.on_hand]));drawGrid()}).catch(e=>toast('Sale completed, but stock refresh failed: '+e.message,1));
   }catch(e){toast(e.message,1)}
   finally{checkoutBusy=false;if($('#chg')){ $('#chg').disabled=false;$('#chg').textContent='Complete sale';}}
 }
