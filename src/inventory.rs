@@ -87,7 +87,9 @@ pub async fn adjust(
     .bind(branch_id)
     .fetch_one(&mut *tx)
     .await?;
-    if on_hand + a.qty < 0 {
+    let adjusted = on_hand.checked_add(a.qty)
+        .ok_or_else(|| AppError::BadRequest("stock quantity exceeds the supported limit".into()))?;
+    if adjusted < 0 {
         return Err(AppError::Conflict(format!(
             "adjustment would make stock negative (on hand: {on_hand})"
         )));
@@ -95,7 +97,7 @@ pub async fn adjust(
     sqlx::query("INSERT INTO stock_movements (product_id, branch_id, qty, kind, note) VALUES ($1,$2,$3, 'adjustment', $4)")
         .bind(a.product_id).bind(branch_id).bind(a.qty).bind(&a.note).execute(&mut *tx).await?;
     audit::log(&mut tx, Some(&me), "stock.adjust", "product", Some(a.product_id),
-        json!({"qty": a.qty, "branch_id": branch_id, "note": a.note, "on_hand_before": on_hand, "on_hand_after": on_hand + a.qty})).await?;
+        json!({"qty": a.qty, "branch_id": branch_id, "note": a.note, "on_hand_before": on_hand, "on_hand_after": adjusted})).await?;
     tx.commit().await?;
     let row = sqlx::query_as::<_, StockRow>(
         "SELECT p.id,p.sku,p.name,p.reorder_level,COALESCE(SUM(m.qty),0)::BIGINT AS on_hand
