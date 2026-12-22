@@ -15,7 +15,6 @@ mod security;
 mod shifts;
 mod supplier_bills;
 mod till;
-mod warehouses;
 mod totp;
 
 use auth::Role;
@@ -69,8 +68,6 @@ async fn main() -> anyhow::Result<()> {
             post(masters::create_customer).get(masters::list_customers),
         )
         .route("/inventory", get(inventory::stock_levels))
-        .route("/warehouses", get(warehouses::list))
-        .route("/warehouses/:id/stock", get(warehouses::stock))
         .route("/transactions", get(pos::list))
         .route("/shifts/current", get(shifts::current))
         .route("/shifts/start", post(shifts::start))
@@ -99,8 +96,6 @@ async fn main() -> anyhow::Result<()> {
         .route("/customers/:id/sales", get(pos::list_by_customer))
         .route("/inventory/low-stock", get(inventory::low_stock))
         .route("/inventory/adjust", post(inventory::adjust))
-        .route("/inventory/transfers", post(warehouses::transfer))
-        .route("/warehouses", post(warehouses::create))
         .route(
             "/purchase-orders",
             post(purchasing::create).get(purchasing::list),
@@ -129,7 +124,6 @@ async fn main() -> anyhow::Result<()> {
         .route("/reports/range", get(reports::range))
         .route("/reports/export/sales.csv", get(reports::sales_csv))
         .route("/reports/export/inventory.csv", get(reports::inventory_csv))
-        .route("/reports/export/expenses.csv", get(reports::expenses_csv))
         .route_layer(guard(Role::Manager));
 
     // Admins: user management.
