@@ -780,7 +780,7 @@ function stopPosCamera(){
   if(posCameraFrame)cancelAnimationFrame(posCameraFrame);
   posCameraFrame=0;posCameraBusy=false;
   if(posCameraStream){posCameraStream.getTracks().forEach(track=>track.stop());posCameraStream=null;}
-  const video=$('#pos-camera-video');if(video){video.pause();video.srcObject=null;}
+  const video=$('#pos-camera-video');if(video){video.pause();video.srcObject=null;video.hidden=true;}
   const button=$('#pos-camera-toggle');if(button){button.textContent='Scan with camera';button.disabled=false;}
 }
 async function startPosCamera(){
@@ -795,6 +795,7 @@ async function startPosCamera(){
     return;
   }
   try{
+    video.hidden=false;
     const supported=await BarcodeDetector.getSupportedFormats();
     const formats=['ean_13','ean_8','upc_a','upc_e','code_128','code_39','qr_code'].filter(f=>supported.includes(f));
     if(!formats.length){status.textContent='No supported barcode formats were found in this browser.';return;}
