@@ -78,6 +78,35 @@ tr.low td{background:var(--lowbg)}
   header .who{font-size:12px}
 }
 
+
+/* Cashier POS workspace */
+.pos-top{display:flex;justify-content:space-between;align-items:center;gap:16px;margin-bottom:12px}
+.pos-top h2{margin:0;font-size:22px}.pos-top p{margin:3px 0}
+.pos-branch{width:min(260px,45%)}
+.pos-layout{display:grid;grid-template-columns:minmax(0,1.35fr) minmax(360px,.9fr);gap:14px;align-items:start}
+.pos-products,.pos-checkout{min-width:0}
+.pos-search{display:flex;align-items:center;gap:10px}.pos-search input{flex:1;min-width:0}
+.pos-search span{white-space:nowrap;font-size:12px}
+.pos-checkout{position:sticky;top:16px}
+.pos-cart-head{display:flex;align-items:center;justify-content:space-between;gap:8px}
+.pos-cart-head h3{margin:0 0 8px}
+.pos-line{padding:10px 0;border-bottom:1px solid var(--line)}
+.pos-line-name{display:flex;flex-direction:column;gap:2px}.pos-line-name small,.pos-held-row small{color:var(--mut);font-size:12px}
+.pos-line-controls{display:flex;align-items:center;gap:6px;margin-top:7px;flex-wrap:wrap}
+.pos-qty{width:58px!important;text-align:center;padding:5px!important}
+.pos-line-total{margin-left:auto;min-width:64px;text-align:right}
+.pos-remove{font-size:12px}
+.pos-empty{padding:12px 0}
+.pos-summary{margin:10px 0;padding:8px 0;border-top:1px solid var(--line);border-bottom:1px solid var(--line)}
+.pos-summary label{margin:8px 0}
+.pos-total{font-size:21px;color:var(--acc)}
+#cash-box[hidden]{display:none}
+.pos-held{border-top:1px solid var(--line);margin-top:16px;padding-top:12px}
+.pos-held-row{display:flex;align-items:center;justify-content:space-between;gap:10px;padding:8px 0;border-bottom:1px solid var(--line)}
+.pos-held-row span{display:flex;flex-direction:column}
+@media(max-width:980px){.pos-layout{grid-template-columns:1fr}.pos-checkout{position:static}}
+@media(max-width:700px){.pos-top{align-items:stretch;flex-direction:column}.pos-branch{width:100%}.pos-search{align-items:stretch;flex-direction:column}.pos-search span{white-space:normal}.pos-line-controls{gap:5px}}
+
 </style></head>
 <body>
 <div id="app"></div><div id="toasts"></div>
@@ -87,7 +116,7 @@ const esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&
 const money=c=>(c/100).toFixed(2), cents=v=>Math.round((parseFloat(v)||0)*100);
 const rank={cashier:1,manager:2,admin:3};
 let token=sessionStorage.getItem('t'), role=sessionStorage.getItem('r'), user=sessionStorage.getItem('u');
-let prods=[], stock={}, cart=[], poLines=[], custs=[], branchList=[], activeBranch=1;
+let prods=[], stock={}, cart=[], poLines=[], custs=[], branchList=[], activeBranch=1, heldCarts=[], checkoutBusy=false;
 const isMgr=()=>rank[role]>=2;
 
 function toast(m,bad){const d=document.createElement('div');d.className='toast'+(bad?' bad':'');d.textContent=m;$('#toasts').append(d);setTimeout(()=>d.remove(),3500)}
@@ -169,55 +198,153 @@ async function show(t){
 /* ---------- POS ---------- */
 async function pos(){
   const [p,branches,cu,tl]=await Promise.all([api('/products'),api('/branches'),api('/customers'),api('/till/current').catch(()=>({open:false}))]);
-  prods=p;custs=cu;branchList=branches.filter(b=>b.active);if(!branchList.some(b=>b.id===activeBranch))activeBranch=branchList[0]?.id||1;
-  const inv=await api('/branches/'+activeBranch+'/stock');stock=Object.fromEntries(inv.map(i=>[i.product_id,i.on_hand]));
-  V().innerHTML=`<p class="mut" id="tillbar">${tl.open?'Till open since '+esc(tl.session.opened_at)+' (UTC)':'No till open. Open one on the Till tab to track cash.'}</p><div class="split"><div><input id="q" placeholder="Search name or SKU"><div id="grid" class="grid"></div></div>
-  <div class="card"><h3>Cart</h3><div id="cart"></div>
-  <label>Customer (optional)<select id="cust"><option value="">Walk-in</option>${custs.map(c=>`<option value="${c.id}">${esc(c.name)}</option>`).join('')}</select></label>
-  <label>Discount<input id="disc" type="number" min="0" step="0.01" value="0"></label>
-  <label>Payment<select id="pay"><option>cash</option><option>card</option><option>mobile</option></select></label>
-  <div class="total"><span>Total</span><b id="tot">0.00</b></div>
-  <button class="pri" id="chg">Charge</button><div id="rcpt"></div></div></div>`;
-  const branchLabel=document.createElement('label');branchLabel.textContent='Sales branch';const branchSelect=document.createElement('select');branchSelect.id='pos-branch';branchSelect.innerHTML=branchList.map(b=>'<option value="'+b.id+'" '+(b.id===activeBranch?'selected':'')+'>'+esc(b.name)+'</option>').join('');branchLabel.append(branchSelect);V().prepend(branchLabel);
-  branchSelect.onchange=async()=>{activeBranch=+branchSelect.value;try{const rows=await api('/branches/'+activeBranch+'/stock');stock=Object.fromEntries(rows.map(i=>[i.product_id,i.on_hand]));cart=[];drawGrid();drawCart()}catch(e){toast(e.message,1)}};
+  prods=p;custs=cu;branchList=branches.filter(b=>b.active);
+  if(!branchList.some(b=>b.id===activeBranch))activeBranch=branchList[0]?.id||1;
+  const inv=await api('/branches/'+activeBranch+'/stock');
+  stock=Object.fromEntries(inv.map(i=>[i.product_id,i.on_hand]));
+  V().innerHTML=
+    '<div class="pos-top"><div><h2>Point of Sale</h2><p class="mut" id="tillbar">'+
+    (tl.open?'Till open since '+esc(tl.session.opened_at)+' (UTC)':'No till open. Open one on the Shifts tab before selling.')+
+    '</p></div><label class="pos-branch">Sales branch<select id="pos-branch">'+
+    branchList.map(b=>'<option value="'+b.id+'" '+(b.id===activeBranch?'selected':'')+'>'+esc(b.name)+'</option>').join('')+
+    '</select></label></div>'+
+    '<div class="pos-layout"><section class="pos-products card"><div class="pos-search"><input id="q" placeholder="Search products or scan barcode / SKU" autocomplete="off"><span class="mut">Scan then press Enter</span></div><div id="grid" class="grid"></div></section>'+
+    '<section class="pos-checkout card"><div class="pos-cart-head"><h3>Current sale</h3><button class="sm" id="clear-cart" type="button">Clear</button></div>'+
+    '<div id="cart"></div><div class="pos-summary"><div class="row"><span>Subtotal</span><b id="subtotal">0.00</b></div>'+
+    '<label>Discount<input id="disc" type="number" min="0" step="0.01" value="0"></label>'+
+    '<div class="row"><span>Total due</span><b class="pos-total" id="tot">0.00</b></div></div>'+
+    '<label>Customer (optional)<select id="cust"><option value="">Walk-in customer</option>'+custs.map(c=>'<option value="'+c.id+'">'+esc(c.name)+'</option>').join('')+'</select></label>'+
+    '<label>Payment method<select id="pay"><option value="cash">Cash</option><option value="mobile">Mobile money</option><option value="card">Card</option></select></label>'+
+    '<div id="cash-box"><label>Cash received<input id="cash-received" type="number" min="0" step="0.01" placeholder="Amount received"></label><div class="row"><span>Change due</span><b id="change-due">0.00</b></div></div>'+
+    '<button class="pri" id="chg" type="button">Complete sale</button><div id="rcpt"></div>'+
+    '<div class="pos-held"><div class="pos-cart-head"><h3>Parked sales</h3><span class="mut" id="held-count">0</span></div><div id="held-list"></div></div></section></div>';
+  $('#pos-branch').onchange=async()=>{
+    activeBranch=+$('#pos-branch').value;
+    try{const rows=await api('/branches/'+activeBranch+'/stock');stock=Object.fromEntries(rows.map(i=>[i.product_id,i.on_hand]));cart=[];drawGrid();drawCart()}
+    catch(e){toast(e.message,1)}
+  };
   $('#q').oninput=drawGrid;
-  // Scanners type the code and press Enter: add by exact barcode/SKU, or the single visible match.
-  $('#q').onkeydown=e=>{if(e.key!=='Enter')return;const v=e.target.value.trim();if(!v)return;
-    const lv=v.toLowerCase(),act=prods.filter(p=>p.active);
-    const hit=act.find(p=>p.barcode===v||p.sku.toLowerCase()===lv)||(()=>{const f=act.filter(p=>(p.name+' '+p.sku+' '+(p.barcode||'')).toLowerCase().includes(lv));return f.length===1?f[0]:null})();
-    if(!hit)return toast('No product matches "'+v+'"',1);
-    addToCart(hit.id);e.target.value='';drawGrid();e.target.focus()};
-  $('#q').focus();$('#disc').oninput=drawCart;$('#chg').onclick=charge;drawGrid();drawCart();
+  $('#q').onkeydown=e=>{
+    if(e.key!=='Enter')return;
+    const value=e.target.value.trim();if(!value)return;
+    const lower=value.toLowerCase(),active=prods.filter(p=>p.active);
+    const hit=active.find(p=>(p.barcode||'')===value||p.sku.toLowerCase()===lower)||
+      (()=>{const found=active.filter(p=>(p.name+' '+p.sku+' '+(p.barcode||'')).toLowerCase().includes(lower));return found.length===1?found[0]:null})();
+    if(!hit){toast('No exact product match. Refine the search or check the barcode.',1);return}
+    addToCart(hit.id);e.target.value='';drawGrid();e.target.focus();
+  };
+  $('#disc').oninput=drawCart;
+  $('#cash-received').oninput=drawCashChange;
+  $('#pay').onchange=()=>{$('#cash-box').hidden=$('#pay').value!=='cash';drawCashChange()};
+  $('#clear-cart').onclick=()=>{if(!cart.length)return;cart=[];$('#disc').value='0';drawCart();$('#q').focus()};
+  $('#chg').onclick=charge;
+  drawGrid();drawCart();drawHeldCarts();$('#q').focus();
 }
 function drawGrid(){
   const q=$('#q').value.toLowerCase();
   $('#grid').innerHTML=prods.filter(p=>p.active&&(p.name+' '+p.sku+' '+(p.barcode||'')).toLowerCase().includes(q)).map(p=>
-   `<button class="tile" data-id="${p.id}" ${stock[p.id]>0?'':'disabled'}><b>${esc(p.name)}</b><span>${money(p.price_cents)}</span><small>${stock[p.id]||0} in stock</small></button>`).join('')||'<p class="mut">No products</p>';
-  document.querySelectorAll('.tile').forEach(b=>b.onclick=()=>addToCart(+b.dataset.id));
+    '<button class="tile" type="button" data-id="'+p.id+'" '+((stock[p.id]||0)>0?'':'disabled')+'><b>'+esc(p.name)+'</b><span>'+money(p.price_cents)+'</span><small>'+esc(p.sku)+' · '+(stock[p.id]||0)+' in stock</small></button>'
+  ).join('')||'<p class="mut">No products match this search.</p>';
+  document.querySelectorAll('#grid [data-id]').forEach(b=>b.onclick=()=>addToCart(+b.dataset.id));
 }
 function addToCart(id){
-  const c=cart.find(x=>x.id===id),n=(c?c.qty:0)+1;
-  if(n>(stock[id]||0))return toast('Not enough stock',1);
-  c?c.qty=n:cart.push({id,qty:1});drawCart();
+  const product=prods.find(p=>p.id===id);if(!product)return;
+  const line=cart.find(x=>x.id===id),next=(line?line.qty:0)+1;
+  if(next>(stock[id]||0))return toast('Not enough stock for '+product.name,1);
+  if(line)line.qty=next;else cart.push({id:id,qty:1});
+  drawCart();
+}
+function setCartQty(id,value){
+  const line=cart.find(x=>x.id===id);if(!line)return;
+  const qty=Math.floor(Number(value));
+  if(!Number.isFinite(qty)||qty<=0){cart=cart.filter(x=>x.id!==id);drawCart();return}
+  if(qty>(stock[id]||0)){toast('Only '+(stock[id]||0)+' available in this branch',1);drawCart();return}
+  line.qty=qty;drawCart();
+}
+function cartTotals(){
+  const products=Object.fromEntries(prods.map(p=>[p.id,p]));
+  const subtotal=cart.reduce((sum,line)=>sum+(products[line.id]?.price_cents||0)*line.qty,0);
+  const discount=cents($('#disc')?.value||0);
+  return {products:products,subtotal:subtotal,discount:discount,total:Math.max(0,subtotal-discount)};
 }
 function drawCart(){
-  const P=Object.fromEntries(prods.map(p=>[p.id,p]));let sub=0;
-  $('#cart').innerHTML=cart.map(c=>{const p=P[c.id];sub+=p.price_cents*c.qty;
-    return `<div class="row"><span>${esc(p.name)}</span><span><button class="sm" data-d="${c.id}">−</button> ${c.qty} <button class="sm" data-u="${c.id}">+</button></span><span>${money(p.price_cents*c.qty)}</span></div>`}).join('')||'<p class="mut">Cart is empty</p>';
-  $('#tot').textContent=money(Math.max(sub-cents($('#disc').value),0));
-  document.querySelectorAll('[data-u]').forEach(b=>b.onclick=()=>addToCart(+b.dataset.u));
-  document.querySelectorAll('[data-d]').forEach(b=>b.onclick=()=>{const c=cart.find(x=>x.id===+b.dataset.d);if(--c.qty<=0)cart=cart.filter(x=>x!==c);drawCart()});
+  if(!$('#cart'))return;
+  const totals=cartTotals();
+  $('#cart').innerHTML=cart.map(line=>{
+    const p=totals.products[line.id];if(!p)return '';
+    return '<div class="pos-line"><div class="pos-line-name"><b>'+esc(p.name)+'</b><small>'+esc(p.sku)+' · '+money(p.price_cents)+' each</small></div>'+
+      '<div class="pos-line-controls"><button class="sm" type="button" data-minus="'+line.id+'" aria-label="Decrease quantity">−</button>'+
+      '<input class="pos-qty" type="number" min="1" max="'+(stock[line.id]||0)+'" step="1" value="'+line.qty+'" data-qty="'+line.id+'" aria-label="Quantity for '+esc(p.name)+'">'+
+      '<button class="sm" type="button" data-plus="'+line.id+'" aria-label="Increase quantity">+</button>'+
+      '<b class="pos-line-total">'+money(p.price_cents*line.qty)+'</b><button class="sm pos-remove" type="button" data-remove="'+line.id+'">Remove</button></div></div>';
+  }).join('')||'<p class="mut pos-empty">Scan or select a product to start a sale.</p>';
+  $('#subtotal').textContent=money(totals.subtotal);
+  $('#tot').textContent=money(totals.total);
+  document.querySelectorAll('[data-plus]').forEach(b=>b.onclick=()=>addToCart(+b.dataset.plus));
+  document.querySelectorAll('[data-minus]').forEach(b=>b.onclick=()=>setCartQty(+b.dataset.minus,(cart.find(x=>x.id===+b.dataset.minus)?.qty||1)-1));
+  document.querySelectorAll('[data-remove]').forEach(b=>b.onclick=()=>{cart=cart.filter(x=>x.id!==+b.dataset.remove);drawCart()});
+  document.querySelectorAll('[data-qty]').forEach(input=>input.onchange=()=>setCartQty(+input.dataset.qty,input.value));
+  drawCashChange();
+}
+function drawCashChange(){
+  if(!$('#change-due'))return;
+  const total=cartTotals().total,received=cents($('#cash-received')?.value||0);
+  $('#change-due').textContent=money(Math.max(0,received-total));
+}
+function holdCart(){
+  if(!cart.length)return toast('Add products before parking this sale',1);
+  const id=Date.now();
+  heldCarts.push({id:id,branch_id:activeBranch,lines:cart.map(x=>({id:x.id,qty:x.qty})),customer_id:$('#cust').value,discount:$('#disc').value,payment:$('#pay').value});
+  cart=[];$('#disc').value='0';$('#cash-received').value='';drawCart();drawHeldCarts();toast('Sale parked on this device');
+}
+function drawHeldCarts(){
+  if(!$('#held-list'))return;
+  $('#held-count').textContent=String(heldCarts.length);
+  $('#held-list').innerHTML=heldCarts.map((held,index)=>{
+    const total=held.lines.reduce((sum,line)=>sum+(prods.find(p=>p.id===line.id)?.price_cents||0)*line.qty,0)-cents(held.discount||0);
+    return '<div class="pos-held-row"><span><b>Parked sale '+(index+1)+'</b><small>'+held.lines.length+' product line(s) · '+money(Math.max(0,total))+'</small></span>'+
+      '<button class="sm" type="button" data-resume="'+held.id+'">Resume</button></div>';
+  }).join('')||'<p class="mut">No parked sales.</p>';
+  document.querySelectorAll('[data-resume]').forEach(b=>b.onclick=()=>{
+    if(cart.length&&!confirm('Replace the current sale with this parked sale? Park the current sale first to keep it.'))return;
+    const held=heldCarts.find(x=>x.id===+b.dataset.resume);if(!held)return;
+    activeBranch=held.branch_id;const branch=$('#pos-branch');if(branch)branch.value=String(activeBranch);
+    const rows=held.lines.filter(line=>prods.some(p=>p.id===line.id)).map(line=>({id:line.id,qty:Math.min(line.qty,stock[line.id]||0)})).filter(line=>line.qty>0);
+    cart=rows;$('#cust').value=held.customer_id||'';$('#disc').value=held.discount||'0';$('#pay').value=held.payment||'cash';
+    $('#cash-box').hidden=$('#pay').value!=='cash';$('#cash-received').value='';
+    heldCarts=heldCarts.filter(x=>x.id!==held.id);drawCart();drawHeldCarts();
+    if(rows.length!==held.lines.length)toast('Some parked items were unavailable and have been removed.',1);
+  });
 }
 async function charge(){
+  if(checkoutBusy)return;
   if(!cart.length)return toast('Cart is empty',1);
+  const totals=cartTotals();
+  if(totals.discount<0||totals.discount>totals.subtotal)return toast('Discount must not exceed the sale subtotal',1);
+  if($('#pay').value==='cash'&&cents($('#cash-received').value||0)<totals.total)return toast('Cash received is less than the total due',1);
+  const button=$('#chg');checkoutBusy=true;button.disabled=true;button.textContent='Processing sale...';
   try{
-    const r=await api('/sales',{method:'POST',body:{customer_id:$('#cust').value?+$('#cust').value:null,branch_id:activeBranch,payment_method:$('#pay').value,discount_cents:cents($('#disc').value),lines:cart.map(c=>({product_id:c.id,qty:c.qty}))}});
-    const P=Object.fromEntries(prods.map(p=>[p.id,p]));cart=[];await pos();
-    $('#rcpt').innerHTML=`<div class="rcpt"><b>Sale #${r.id}</b> · ${esc(r.payment_method)}${r.customer_id?' · '+esc(custs.find(c=>c.id===r.customer_id)?.name||''):''}<br>`+
-      r.lines.map(l=>`${esc(P[l.product_id]?.name||l.product_id)} × ${l.qty} — ${money(l.qty*l.unit_price_cents)}`).join('<br>')+
-      (r.discount_cents?`<br>Discount −${money(r.discount_cents)}`:'')+`<br><b>Total ${money(r.total_cents)}</b><br><button class="sm noprint" id="prt">Print receipt</button></div>`;$('#prt').onclick=()=>window.print();
-    toast('Sale recorded');
+    const receipt=await api('/sales',{method:'POST',body:{
+      customer_id:$('#cust').value?+$('#cust').value:null,
+      branch_id:activeBranch,payment_method:$('#pay').value,discount_cents:totals.discount,
+      lines:cart.map(line=>({product_id:line.id,qty:line.qty}))
+    }});
+    const productNames=Object.fromEntries(prods.map(p=>[p.id,p.name]));
+    const cashReceived=$('#pay').value==='cash'?cents($('#cash-received').value||0):totals.total;
+    const change=Math.max(0,cashReceived-receipt.total_cents);
+    cart=[];$('#disc').value='0';$('#cash-received').value='';
+    await pos();
+    $('#rcpt').innerHTML='<div class="rcpt"><h3>Nabibia ERP · Receipt #'+receipt.id+'</h3>'+
+      '<p class="mut">'+esc(receipt.created_at)+' · '+esc(receipt.payment_method)+'</p>'+
+      receipt.lines.map(line=>'<div class="row"><span>'+esc(productNames[line.product_id]||('Product '+line.product_id))+' × '+line.qty+'</span><b>'+money(line.qty*line.unit_price_cents)+'</b></div>').join('')+
+      '<div class="row"><span>Subtotal</span><b>'+money(receipt.subtotal_cents)+'</b></div>'+
+      '<div class="row"><span>Discount</span><b>−'+money(receipt.discount_cents)+'</b></div>'+
+      '<div class="total"><span>Total paid</span><b>'+money(receipt.total_cents)+'</b></div>'+
+      (receipt.payment_method==='cash'?'<div class="row"><span>Cash received</span><b>'+money(cashReceived)+'</b></div><div class="row"><span>Change</span><b>'+money(change)+'</b></div>':'')+
+      '<button class="sm noprint" id="prt" type="button">Print receipt</button></div>';
+    $('#prt').onclick=()=>window.print();toast('Sale recorded successfully');
   }catch(e){toast(e.message,1)}
+  finally{checkoutBusy=false;if($('#chg')){ $('#chg').disabled=false;$('#chg').textContent='Complete sale';}}
 }
 
 /* ---------- Stock ---------- */
