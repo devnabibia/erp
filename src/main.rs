@@ -1,4 +1,5 @@
 mod audit;
+mod branches;
 mod auth;
 mod db;
 mod error;
@@ -68,6 +69,8 @@ async fn main() -> anyhow::Result<()> {
             post(masters::create_customer).get(masters::list_customers),
         )
         .route("/inventory", get(inventory::stock_levels))
+        .route("/branches", get(branches::list))
+        .route("/branches/:id/stock", get(branches::stock))
         .route("/transactions", get(pos::list))
         .route("/shifts/current", get(shifts::current))
         .route("/shifts/start", post(shifts::start))
@@ -97,6 +100,8 @@ async fn main() -> anyhow::Result<()> {
         .route("/inventory/low-stock", get(inventory::low_stock))
         .route("/inventory/movements", get(inventory::movements))
         .route("/inventory/adjust", post(inventory::adjust))
+        .route("/branches", post(branches::create))
+        .route("/stock-transfers", post(branches::transfer).get(branches::transfers))
         .route(
             "/purchase-orders",
             post(purchasing::create).get(purchasing::list),

@@ -43,6 +43,7 @@ pub async fn low_stock(State(db): State<Db>) -> Result<Json<Vec<StockRow>>> {
 pub struct Adjust {
     product_id: i64,
     qty: i64,
+    branch_id: Option<i64>,
     note: Option<String>,
 }
 
@@ -56,15 +57,20 @@ pub async fn adjust(
         return Err(AppError::BadRequest("qty must be non-zero".into()));
     }
     let mut tx = db.begin().await?;
+    let branch_id = a.branch_id.unwrap_or(1);
+    let branch_active: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM branches WHERE id=$1 AND active)")
+        .bind(branch_id).fetch_one(&mut *tx).await?;
+    if !branch_active { return Err(AppError::BadRequest("branch does not exist or is inactive".into())); }
     // Lock the product row so concurrent stock changes for it are serialised.
     sqlx::query("SELECT id FROM products WHERE id=$1 FOR UPDATE")
         .bind(a.product_id)
         .fetch_one(&mut *tx)
         .await?;
     let on_hand: i64 = sqlx::query_scalar(
-        "SELECT COALESCE(SUM(qty),0)::BIGINT FROM stock_movements WHERE product_id=$1",
+        "SELECT COALESCE(SUM(qty),0)::BIGINT FROM stock_movements WHERE product_id=$1 AND branch_id=$2",
     )
     .bind(a.product_id)
+    .bind(branch_id)
     .fetch_one(&mut *tx)
     .await?;
     if on_hand + a.qty < 0 {
@@ -72,16 +78,16 @@ pub async fn adjust(
             "adjustment would make stock negative (on hand: {on_hand})"
         )));
     }
-    sqlx::query("INSERT INTO stock_movements (product_id, qty, kind, note) VALUES ($1,$2, 'adjustment', $3)")
-        .bind(a.product_id).bind(a.qty).bind(&a.note).execute(&mut *tx).await?;
+    sqlx::query("INSERT INTO stock_movements (product_id, branch_id, qty, kind, note) VALUES ($1,$2,$3, 'adjustment', $4)")
+        .bind(a.product_id).bind(branch_id).bind(a.qty).bind(&a.note).execute(&mut *tx).await?;
     audit::log(&mut tx, Some(&me), "stock.adjust", "product", Some(a.product_id),
-        json!({"qty": a.qty, "note": a.note, "on_hand_before": on_hand, "on_hand_after": on_hand + a.qty})).await?;
+        json!({"qty": a.qty, "branch_id": branch_id, "note": a.note, "on_hand_before": on_hand, "on_hand_after": on_hand + a.qty})).await?;
     tx.commit().await?;
-    let row =
-        sqlx::query_as::<_, StockRow>(&format!("{STOCK_SELECT} WHERE p.id = $1 GROUP BY p.id"))
-            .bind(a.product_id)
-            .fetch_one(&db)
-            .await?;
+    let row = sqlx::query_as::<_, StockRow>(
+        "SELECT p.id,p.sku,p.name,p.reorder_level,COALESCE(SUM(m.qty),0)::BIGINT AS on_hand
+         FROM products p LEFT JOIN stock_movements m ON m.product_id=p.id AND m.branch_id=$2
+         WHERE p.id=$1 GROUP BY p.id"
+    ).bind(a.product_id).bind(branch_id).fetch_one(&db).await?;
     Ok(Json(row))
 }
 
@@ -92,6 +98,7 @@ pub struct MovementRow {
     product_id: i64,
     sku: String,
     name: String,
+    branch: String,
     qty: i64,
     kind: String,
     ref_id: Option<i64>,
@@ -102,8 +109,8 @@ pub struct MovementRow {
 /// Latest stock ledger entries. This endpoint is mounted in the manager-only router.
 pub async fn movements(State(db): State<Db>) -> Result<Json<Vec<MovementRow>>> {
     let rows = sqlx::query_as::<_, MovementRow>(
-        "SELECT m.id, m.product_id, p.sku, p.name, m.qty, m.kind, m.ref_id, m.note, m.created_at \
-         FROM stock_movements m JOIN products p ON p.id = m.product_id \
+        "SELECT m.id, m.product_id, p.sku, p.name, b.name AS branch, m.qty, m.kind, m.ref_id, m.note, m.created_at \
+         FROM stock_movements m JOIN products p ON p.id = m.product_id JOIN branches b ON b.id=m.branch_id \
          ORDER BY m.id DESC LIMIT 100",
     )
     .fetch_all(&db)
