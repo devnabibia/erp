@@ -49,6 +49,16 @@ pub async fn summary(
                 WHERE LEFT(created_at,10) = to_char(now() AT TIME ZONE 'UTC', 'YYYY-MM-DD')
             ),
             'refunds_total_cents', (SELECT COALESCE(SUM(refund_cents),0)::BIGINT FROM sale_returns),
+            'net_revenue_today_cents', (
+                SELECT COALESCE((SELECT SUM(total_cents) FROM sales
+                    WHERE LEFT(created_at,10)=to_char(now() AT TIME ZONE 'UTC','YYYY-MM-DD')),0)::BIGINT
+                     - COALESCE((SELECT SUM(refund_cents) FROM sale_returns
+                    WHERE LEFT(created_at,10)=to_char(now() AT TIME ZONE 'UTC','YYYY-MM-DD')),0)::BIGINT
+            ),
+            'net_revenue_total_cents', (
+                SELECT COALESCE((SELECT SUM(total_cents) FROM sales),0)::BIGINT
+                     - COALESCE((SELECT SUM(refund_cents) FROM sale_returns),0)::BIGINT
+            ),
             'open_purchase_orders', (SELECT COUNT(*) FROM purchase_orders WHERE status='open'),
             'top_products', COALESCE((
                 SELECT jsonb_agg(jsonb_build_object(
