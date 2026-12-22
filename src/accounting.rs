@@ -86,25 +86,16 @@ pub async fn create_account(
     if !["asset","liability","equity","income","expense"].contains(&req.account_type.as_str()) {
         return Err(AppError::BadRequest("account_type must be asset, liability, equity, income or expense".into()));
     }
+    let mut tx = db.begin().await?;
     let row = sqlx::query_as::<_, Account>(
         "INSERT INTO gl_accounts(code,name,account_type,parent_id)
          VALUES($1,$2,$3,$4)
          RETURNING id,code,name,account_type,parent_id,is_system,active")
         .bind(code).bind(name).bind(&req.account_type).bind(req.parent_id)
-        .fetch_one(&db).await
-        .map_err(|e| {
-            if let sqlx::Error::Database(ref db_err) = e {
-                if db_err.code().as_deref() == Some("23505") {
-                    return AppError::Conflict("an account with that code already exists".into());
-                }
-                if db_err.code().as_deref() == Some("23503") {
-                    return AppError::BadRequest("parent account does not exist".into());
-                }
-            }
-            AppError::Database(e)
-        })?;
-    audit::log(&mut db.begin().await?, Some(&me), "ledger.account.create", "gl_account", Some(row.id),
+        .fetch_one(&mut *tx).await?;
+    audit::log(&mut tx, Some(&me), "ledger.account.create", "gl_account", Some(row.id),
         json!({"code":row.code,"name":row.name,"account_type":row.account_type})).await?;
+    tx.commit().await?;
     Ok(Json(row))
 }
 
