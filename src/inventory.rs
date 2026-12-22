@@ -84,3 +84,29 @@ pub async fn adjust(
             .await?;
     Ok(Json(row))
 }
+
+
+#[derive(Serialize, FromRow)]
+pub struct MovementRow {
+    id: i64,
+    product_id: i64,
+    sku: String,
+    name: String,
+    qty: i64,
+    kind: String,
+    ref_id: Option<i64>,
+    note: Option<String>,
+    created_at: String,
+}
+
+/// Latest stock ledger entries. This endpoint is mounted in the manager-only router.
+pub async fn movements(State(db): State<Db>) -> Result<Json<Vec<MovementRow>>> {
+    let rows = sqlx::query_as::<_, MovementRow>(
+        "SELECT m.id, m.product_id, p.sku, p.name, m.qty, m.kind, m.ref_id, m.note, m.created_at \
+         FROM stock_movements m JOIN products p ON p.id = m.product_id \
+         ORDER BY m.id DESC LIMIT 100",
+    )
+    .fetch_all(&db)
+    .await?;
+    Ok(Json(rows))
+}
