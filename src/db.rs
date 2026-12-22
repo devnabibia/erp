@@ -13,11 +13,16 @@ pub const NOW: &str = "to_char(now() AT TIME ZONE 'UTC', 'YYYY-MM-DD HH24:MI:SS'
 /// SQL expression for today's date (UTC) as text, to compare with LEFT(created_at, 10).
 pub const TODAY: &str = "to_char(now() AT TIME ZONE 'UTC', 'YYYY-MM-DD')";
 
+/// DB_MAX_CONNECTIONS sets the app pool size. The default of 1 suits small hosted pool limits (e.g. Supabase).
+fn max_connections() -> u32 {
+    std::env::var("DB_MAX_CONNECTIONS").ok().and_then(|v| v.parse().ok()).filter(|n| *n > 0).unwrap_or(1)
+}
+
 /// Creates the application pool and pins every connection to the isolated ERP schema.
 /// Supabase's pooler does not reliably apply URL search_path options, so set it on connect.
 fn app_pool() -> PgPoolOptions {
     PgPoolOptions::new()
-        .max_connections(1)
+        .max_connections(max_connections())
         .acquire_timeout(std::time::Duration::from_secs(8))
         .idle_timeout(Some(std::time::Duration::from_secs(30)))
         .after_connect(|conn, _meta| Box::pin(async move {
