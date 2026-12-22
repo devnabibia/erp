@@ -151,6 +151,8 @@ async fn main() -> anyhow::Result<()> {
         .route("/journal-entries", get(accounting::journals).post(accounting::create_journal))
         .route("/journal-entries/:id", get(accounting::journal_detail))
         .route("/reports/trial-balance", get(accounting::trial_balance))
+        .route("/reports/balance-sheet", get(accounting::balance_sheet))
+        .route("/reports/income-statement", get(accounting::income_statement))
         .route("/expenses", post(expenses::create).get(expenses::list))
         .route("/expenses/summary", get(expenses::summary))
         .route("/invoices", post(invoices::create).get(invoices::list))
