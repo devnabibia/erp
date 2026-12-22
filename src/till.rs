@@ -94,9 +94,22 @@ async fn totals(conn: &mut PgConnection, s: &Session) -> Result<Totals> {
         .find(|x| x.0 == "cash")
         .map(|x| x.1)
         .unwrap_or(0);
-    let other_refunds: i64 = refunds.iter().filter(|x| x.0 != "cash").map(|x| x.1).sum();
-    Ok(Totals {
-        sales_count: by.iter().map(|x| x.1).sum(),
+    let other_refunds = refunds.iter().filter(|x| x.0 != "cash").try_fold(0_i64, |sum, x| {
+        sum.checked_add(x.1)
+            .ok_or_else(|| AppError::BadRequest("till refund total exceeds the supported limit".into()))
+    })?;
+    let sales_count = by.iter().try_fold(0_i64, |sum, x| {
+        sum.checked_add(x.1)
+            .ok_or_else(|| AppError::BadRequest("till sales count exceeds the supported limit".into()))
+    })?;
+    let expected_cash_cents = s.opening_float_cents
+        .checked_add(sales("cash"))
+        .and_then(|v| v.checked_sub(cash_refunds))
+        .and_then(|v| v.checked_add(paid_in))
+        .and_then(|v| v.checked_sub(paid_out))
+        .ok_or_else(|| AppError::BadRequest("expected till cash exceeds the supported limit".into()))?;
+    Ok(Totals { 
+        sales_count,
         cash_sales_cents: sales("cash"),
         card_sales_cents: sales("card"),
         mobile_sales_cents: sales("mobile"),
@@ -104,8 +117,7 @@ async fn totals(conn: &mut PgConnection, s: &Session) -> Result<Totals> {
         other_refunds_cents: other_refunds,
         paid_in_cents: paid_in,
         paid_out_cents: paid_out,
-        expected_cash_cents: s.opening_float_cents + sales("cash") - cash_refunds + paid_in
-            - paid_out,
+        expected_cash_cents,
     })
 }
 
@@ -251,10 +263,12 @@ pub async fn close(
         .note
         .map(|n| n.trim().to_string())
         .filter(|n| !n.is_empty());
+    let variance = b.counted_cash_cents.checked_sub(t.expected_cash_cents)
+        .ok_or_else(|| AppError::BadRequest("till variance exceeds the supported limit".into()))?;
     let closed = sqlx::query_as::<_, Session>(&format!(
         "UPDATE cash_sessions SET closed_at = {CLOCK}, counted_cash_cents=$1, expected_cash_cents=$2, variance_cents=$3, note=$4, closed_by=$6 \
          WHERE id=$5 RETURNING {SCOLS}"))
-        .bind(b.counted_cash_cents).bind(t.expected_cash_cents).bind(b.counted_cash_cents - t.expected_cash_cents)
+        .bind(b.counted_cash_cents).bind(t.expected_cash_cents).bind(variance)
         .bind(note).bind(s.id).bind(u.id).fetch_one(&mut *tx).await?;
     audit::log(
         &mut tx,
@@ -264,7 +278,7 @@ pub async fn close(
         Some(s.id),
         json!({
         "expected_cash_cents": t.expected_cash_cents, "counted_cash_cents": b.counted_cash_cents,
-        "variance_cents": b.counted_cash_cents - t.expected_cash_cents}),
+        "variance_cents": variance}),
     )
     .await?;
     tx.commit().await?;
