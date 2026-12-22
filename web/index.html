@@ -371,9 +371,19 @@ async function stockV(){
   branchList=branches.filter(b=>b.active);
   const initialBranch=branchList[0]?.id||1;
   let inv=await api('/branches/'+initialBranch+'/stock');
-  const stockTable=rows=>`<table><tr><th>SKU</th><th>Product</th><th class="num">On hand</th><th class="num">Reorder at</th></tr>`+
-   rows.map(i=>`<tr class="${i.on_hand<=i.reorder_level?'low':''}"><td>${esc(i.sku)}</td><td>${esc(i.name)}</td><td class="num">${i.on_hand}</td><td class="num">${i.reorder_level}</td></tr>`).join('')+`</table>`;
-  let h=`<div class="card"><label>Stock branch<select id="stock-branch">${branchList.map(b=>`<option value="${b.id}" ${b.id===initialBranch?'selected':''}>${esc(b.name)}</option>`).join('')}</select></label><div id="stock-table">${stockTable(inv)}</div></div>`;
+  const stockTable=rows=>{
+    const low=rows.filter(i=>i.on_hand<=i.reorder_level).length;
+    return `<div class="stats"><div class="stat"><span>Products listed</span><b>${rows.length}</b></div><div class="stat"><span>At or below reorder level</span><b>${low}</b></div></div>
+      <div class="cols"><label>Find a product<input id="stock-search" type="search" placeholder="Search name or SKU"></label><label style="display:flex;align-items:center;gap:8px"><input id="stock-low-only" type="checkbox" style="width:auto">Show low stock only</label></div><div id="stock-rows"></div>`;
+  };
+  const drawStockRows=rows=>{
+    const q=$('#stock-search').value.trim().toLowerCase(),lowOnly=$('#stock-low-only').checked;
+    const filtered=rows.filter(i=>(!lowOnly||i.on_hand<=i.reorder_level)&&(!q||(i.name+' '+i.sku).toLowerCase().includes(q)));
+    $('#stock-rows').innerHTML=`<table><tr><th>SKU</th><th>Product</th><th class="num">On hand</th><th class="num">Reorder at</th></tr>`+
+      (filtered.map(i=>`<tr class="${i.on_hand<=i.reorder_level?'low':''}"><td>${esc(i.sku)}</td><td>${esc(i.name)}</td><td class="num">${i.on_hand}</td><td class="num">${i.reorder_level}</td></tr>`).join('')||'<tr><td colspan="4" class="mut">No matching products</td></tr>')+`</table>`;
+  };
+  const renderStock=rows=>{$('#stock-table').innerHTML=stockTable(rows);$('#stock-search').oninput=()=>drawStockRows(rows);$('#stock-low-only').onchange=()=>drawStockRows(rows);drawStockRows(rows)};
+  let h=`<div class="card"><label>Stock branch<select id="stock-branch">${branchList.map(b=>`<option value="${b.id}" ${b.id===initialBranch?'selected':''}>${esc(b.name)}</option>`).join('')}</select></label><div id="stock-table"></div></div>`;
   if(isMgr())h+=`<div class="cols"><form class="card" id="pf"><h3>New product</h3>
     <label>SKU<input id="p1" required></label><label>Name<input id="p2" required></label>
     <label>Price<input id="p3" type="number" step="0.01" min="0" required></label>
@@ -390,8 +400,14 @@ async function stockV(){
     <label>Reorder level<input id="e4" type="number" min="0"></label><label>Barcode (blank removes it)<input id="e5"></label>
     <label><input id="e6" type="checkbox" style="width:auto"> Active (sellable)</label><button class="pri">Save changes</button></form></div>`;
   if(isMgr())h+=`<div class="card"><h3>Stock movement history</h3><p class="mut">Latest 100 entries from purchases, sales, returns and manual adjustments.</p><table><tr><th>Date (UTC)</th><th>Product</th><th>Branch</th><th>Type</th><th class="num">Quantity</th><th>Reference</th><th>Note</th></tr>${movements.map(m=>`<tr><td>${esc(m.created_at)}</td><td>${esc(m.name)} <span class="mut">${esc(m.sku)}</span></td><td>${esc(m.branch)}</td><td>${esc(m.kind)}</td><td class="num">${m.qty>0?'+':''}${m.qty}</td><td>${m.ref_id??'—'}</td><td>${esc(m.note||'')}</td></tr>`).join('')||'<tr><td colspan="7" class="mut">No stock movements yet</td></tr>'}</table></div>`;
-  V().innerHTML=h;
-  $('#stock-branch').onchange=async()=>{try{const rows=await api('/branches/'+$('#stock-branch').value+'/stock');$('#stock-table').innerHTML=stockTable(rows)}catch(e){toast(e.message,1)}};
+  V().innerHTML=h;renderStock(inv);
+  $('#stock-branch').dataset.previous=String(initialBranch);
+  $('#stock-branch').onchange=async()=>{
+    const select=$('#stock-branch'),previous=select.dataset.previous;select.disabled=true;
+    try{const rows=await api('/branches/'+select.value+'/stock');select.dataset.previous=select.value;renderStock(rows)}
+    catch(e){select.value=previous;toast(e.message,1)}
+    finally{select.disabled=false}
+  };
   if(isMgr()){
     $('#pf').onsubmit=async e=>{e.preventDefault();try{await api('/products',{method:'POST',body:{sku:$('#p1').value,name:$('#p2').value,price_cents:cents($('#p3').value),reorder_level:+$('#p4').value||0,barcode:$('#p5').value||null}});toast('Product added');stockV()}catch(x){toast(x.message,1)}};
     const fillE=()=>{const p=pr.find(x=>x.id===+$('#e1').value);if(!p)return;$('#e2').value=p.name;$('#e3').value=(p.price_cents/100).toFixed(2);$('#e4').value=p.reorder_level;$('#e5').value=p.barcode||'';$('#e6').checked=p.active};
