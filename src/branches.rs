@@ -129,14 +129,20 @@ pub struct TransferRow {
     id: i64,
     from_branch: String,
     to_branch: String,
+    product: String,
+    sku: String,
+    qty: i64,
     note: Option<String>,
     created_at: String,
 }
 pub async fn transfers(State(db): State<Db>) -> Result<Json<Vec<TransferRow>>> {
     let rows = sqlx::query_as::<_, TransferRow>(
-        "SELECT t.id,f.name AS from_branch,b.name AS to_branch,t.note,t.created_at
+        "SELECT t.id,f.name AS from_branch,b.name AS to_branch,p.name AS product,p.sku,
+                ABS(m.qty)::BIGINT AS qty,t.note,t.created_at
          FROM stock_transfers t JOIN branches f ON f.id=t.from_branch_id
-         JOIN branches b ON b.id=t.to_branch_id ORDER BY t.id DESC LIMIT 100"
+         JOIN branches b ON b.id=t.to_branch_id
+         JOIN stock_movements m ON m.ref_id=t.id AND m.kind='transfer_out'
+         JOIN products p ON p.id=m.product_id ORDER BY t.id DESC LIMIT 100"
     ).fetch_all(&db).await?;
     Ok(Json(rows))
 }
