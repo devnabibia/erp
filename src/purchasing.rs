@@ -40,6 +40,7 @@ pub struct PoLine {
     product_id: i64,
     qty: i64,
     unit_cost_cents: i64,
+    received_qty: i64,
 }
 #[derive(Serialize)]
 pub struct PoDetail {
