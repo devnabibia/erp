@@ -54,4 +54,26 @@ for path in ("/products", "/branches", "/inventory"):
     if not isinstance(result, list):
         raise SystemExit(f"{path} did not return a JSON list")
 
-print("PASS: health, admin bootstrap, login, session lookup and restricted-role reads")
+# General ledger: seeded accounts, balanced journal posting and trial-balance totals.
+accounts = request("/accounts", token=token)
+if not isinstance(accounts, list) or not accounts:
+    raise SystemExit("general ledger did not return seeded accounts")
+by_code = {account.get("code"): account.get("id") for account in accounts}
+if not by_code.get("1000") or not by_code.get("3000"):
+    raise SystemExit("default cash and equity accounts are missing")
+journal = request("/journal-entries", "POST", {
+    "entry_date": time.strftime("%Y-%m-%d", time.gmtime()),
+    "description": "CI general-ledger smoke test",
+    "reference": "CI",
+    "lines": [
+        {"account_id": by_code["1000"], "debit_cents": 12500, "credit_cents": 0},
+        {"account_id": by_code["3000"], "debit_cents": 0, "credit_cents": 12500},
+    ],
+}, token=token)
+if journal.get("debit_cents") != 12500 or journal.get("credit_cents") != 12500:
+    raise SystemExit(f"journal did not balance: {journal!r}")
+trial = request("/reports/trial-balance", token=token)
+if not isinstance(trial, list) or sum(x["debits_cents"] for x in trial) != sum(x["credits_cents"] for x in trial):
+    raise SystemExit("trial balance is not balanced")
+
+print("PASS: health, login, restricted-role reads, balanced journal posting and trial balance")
