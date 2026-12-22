@@ -115,8 +115,9 @@ function loginView(){
 }
 function finishLogin(r,u){
   token=r.token;role=r.role;user=u;
-  sessionStorage.setItem('t',token);sessionStorage.setItem('r',role);sessionStorage.setItem('u',user);appView();
-  if(r.mfa_setup_required){show('acct');toast('Your role requires two-factor authentication. Set it up now.',1)}
+  sessionStorage.setItem('t',token);sessionStorage.setItem('r',role);sessionStorage.setItem('u',user);
+  appView(r.mfa_setup_required?'acct':'pos');
+  if(r.mfa_setup_required)toast('Your role requires two-factor authentication. Set it up now.',1);
 }
 function otpView(u,p){
   $('#app').innerHTML=`<div class="card login"><h3>Two-factor code</h3><form id="of"><p class="mut">Enter the 6-digit code from your authenticator app, or one of your recovery codes.</p>
@@ -126,12 +127,12 @@ function otpView(u,p){
 }
 
 const tabs=[['pos','POS',1,pos],['tx','Transactions',1,transactions],['till','Shifts',1,till],['stock','Stock',1,stockV],['dash','Dashboard',2,dash],['buy','Purchasing',2,buy],['ret','Returns',2,ret],['reports','Reports',2,reportsV],['contacts','Contacts',2,contacts],['users','Users',3,usersV],['audit','Audit',3,auditV],['acct','Account',1,acct]];
-function appView(){
+function appView(initialTab='pos'){
   $('#app').innerHTML=`<header><h1>NABIBIA ERP</h1><nav id="nav"></nav><span class="who">${esc(user)} · ${esc(role)}</span><button class="ghost" id="out">Sign out</button></header><main id="view"></main><footer class="brand-footer">developed by <b>Nabibia Systems</b></footer>`;
   $('#nav').innerHTML=tabs.filter(t=>rank[role]>=t[2]).map(t=>`<button data-t="${t[0]}">${t[1]}</button>`).join('');
   document.querySelectorAll('#nav button').forEach(b=>b.onclick=()=>show(b.dataset.t));
   $('#out').onclick=()=>{api('/logout',{method:'POST'}).catch(()=>{});signOut()};
-  show('pos');
+  show(initialTab);
 }
 async function show(t){
   document.querySelectorAll('#nav button').forEach(b=>b.classList.toggle('on',b.dataset.t===t));
