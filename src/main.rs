@@ -2,7 +2,9 @@ mod audit;
 mod auth;
 mod db;
 mod error;
+mod expenses;
 mod inventory;
+mod invoices;
 mod masters;
 mod mfa;
 mod pos;
@@ -10,6 +12,8 @@ mod purchasing;
 mod reports;
 mod returns;
 mod security;
+mod shifts;
+mod supplier_bills;
 mod till;
 mod totp;
 
@@ -64,6 +68,11 @@ async fn main() -> anyhow::Result<()> {
             post(masters::create_customer).get(masters::list_customers),
         )
         .route("/inventory", get(inventory::stock_levels))
+        .route("/transactions", get(pos::list))
+        .route("/shifts/current", get(shifts::current))
+        .route("/shifts/start", post(shifts::start))
+        .route("/shifts/end", post(shifts::end))
+        .route("/shifts/mine", get(shifts::mine))
         .route("/sales", post(pos::checkout))
         .route("/sales/mine", get(pos::list_mine))
         .route("/till/open", post(till::open))
@@ -99,6 +108,16 @@ async fn main() -> anyhow::Result<()> {
             post(returns::create).get(returns::list_for_sale),
         )
         .route("/reports/summary", get(reports::summary))
+        .route("/expenses", post(expenses::create).get(expenses::list))
+        .route("/expenses/summary", get(expenses::summary))
+        .route("/invoices", post(invoices::create).get(invoices::list))
+        .route("/invoices/:id", get(invoices::detail))
+        .route("/invoices/:id/payments", post(invoices::add_payment))
+        .route("/supplier-bills", post(supplier_bills::create).get(supplier_bills::list))
+        .route("/supplier-bills/:id", get(supplier_bills::detail))
+        .route("/supplier-bills/:id/payments", post(supplier_bills::add_payment))
+        .route("/shifts", get(shifts::all))
+        .route("/shifts/:id", get(shifts::detail))
         .route("/till/sessions", get(till::all))
         .route("/till/sessions/:id", get(till::detail))
         .route("/till/sessions/:id/force-close", post(till::force_close))
