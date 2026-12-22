@@ -74,7 +74,7 @@ After changing the Render start command and variables, wait for the deployment t
   keep them on encrypted storage or encrypt them (age, gpg) before they leave.
 - Restore point: you lose at most the time since the last backup (daily by default). For continuous protection use
   PostgreSQL WAL archiving / point-in-time recovery; that is not set up here.
-- After a restore, start the app against the restored database; a newer binary applies any missing migrations itself.
+- After a restore, run `MIGRATE_DATABASE_URL=... erp migrate` as the schema owner before starting the app. The web server deliberately does not apply migrations at startup; start it only after the migration command succeeds.
 
 ## Two-factor authentication and sessions
 
