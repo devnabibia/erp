@@ -91,8 +91,17 @@ pub async fn add_payment(State(db): State<Db>, Extension(me): Extension<AuthUser
     let total: i64 = sqlx::query_scalar("SELECT total_cents FROM invoices WHERE id=$1").bind(id).fetch_one(&mut *tx).await?;
     let balance = total - paid;
     if req.amount_cents > balance { return Err(AppError::BadRequest(format!("payment exceeds outstanding balance of {balance} cents"))); }
+    let cash_session_id = if req.payment_method == "cash" {
+        Some(crate::till::open_session_id_shared(&mut *tx, me.id).await?
+            .ok_or_else(|| AppError::Conflict("open a till before recording a cash invoice payment".into()))?)
+    } else { None };
     sqlx::query("INSERT INTO invoice_payments (invoice_id,amount_cents,payment_method,reference,received_by) VALUES ($1,$2,$3,$4,$5)")
         .bind(id).bind(req.amount_cents).bind(&req.payment_method).bind(&reference).bind(me.id).execute(&mut *tx).await?;
+    if let Some(session_id) = cash_session_id {
+        sqlx::query("INSERT INTO cash_movements (session_id,user_id,amount_cents,reason) VALUES ($1,$2,$3,$4)")
+            .bind(session_id).bind(me.id).bind(req.amount_cents).bind(format!("Invoice #{} payment", id))
+            .execute(&mut *tx).await?;
+    }
     audit::log(&mut tx, Some(&me), "invoice.payment", "invoice", Some(id),
         json!({"amount_cents":req.amount_cents,"payment_method":req.payment_method,"reference":reference})).await?;
     let row = sqlx::query_as::<_, InvoiceRow>(&format!("{SELECT_INVOICES} WHERE i.id=$1 GROUP BY i.id,c.name"))
