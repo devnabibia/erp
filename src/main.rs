@@ -29,7 +29,7 @@ use axum::{
 /// Readiness check: a live process is not ready until its database and latest
 /// purchase-receiving schema are available to the restricted runtime role.
 async fn health(
-    State(db): State<db::Db>,
+    axum::extract::State(db): axum::extract::State<db::Db>,
 ) -> (axum::http::StatusCode, &'static str) {
     let ready = sqlx::query_scalar::<_, bool>(
         "SELECT to_regclass('erp.users') IS NOT NULL
