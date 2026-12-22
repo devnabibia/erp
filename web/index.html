@@ -460,13 +460,33 @@ async function buy(){
   <div class="card"><h3>Purchase orders</h3><label>Receive into branch<select id="receive-branch">${branchList.map(b=>`<option value="${b.id}">${esc(b.name)}</option>`).join('')}</select></label><table><tr><th>#</th><th>Supplier</th><th>Status</th><th></th></tr>${pos_.map(o=>`<tr><td>${o.id}</td><td>${esc(S[o.supplier_id]||o.supplier_id)}</td><td>${esc(o.status)}</td><td>${o.status==='open'?`<button class="sm" data-r="${o.id}">Receive</button>`:''}</td></tr>`).join('')}</table></div>`;
   drawPo();
   $('#sf').onsubmit=async e=>{e.preventDefault();try{await api('/suppliers',{method:'POST',body:{name:$('#s1').value,email:$('#s2').value||null}});toast('Supplier added');buy()}catch(x){toast(x.message,1)}};
-  $('#oadd').onclick=()=>{poLines.push({product_id:+$('#o2').value,qty:+$('#o3').value,unit_cost_cents:cents($('#o4').value)});drawPo()};
-  $('#osave').onclick=async()=>{try{await api('/purchase-orders',{method:'POST',body:{supplier_id:+$('#o1').value,lines:poLines}});poLines=[];toast('Order created');buy()}catch(x){toast(x.message,1)}};
-  document.querySelectorAll('[data-r]').forEach(b=>b.onclick=async()=>{try{await api('/purchase-orders/'+b.dataset.r+'/receive',{method:'POST',body:{branch_id:+$('#receive-branch').value}});toast('Received into stock');buy()}catch(x){toast(x.message,1)}});
+  $('#oadd').onclick=()=>{
+    const productId=+$('#o2').value,qty=Number($('#o3').value),unitCost=cents($('#o4').value);
+    if(!productId||!prods.some(p=>p.id===productId))return toast('Choose a valid product.',1);
+    if(!Number.isSafeInteger(qty)||qty<1)return toast('Quantity must be a whole number greater than zero.',1);
+    if(!Number.isSafeInteger(unitCost)||unitCost<0)return toast('Unit cost cannot be negative.',1);
+    poLines.push({product_id:productId,qty,unit_cost_cents:unitCost});drawPo();
+  };
+  $('#osave').onclick=async()=>{
+    if(!+$('#o1').value)return toast('Add a supplier before creating a purchase order.',1);
+    if(!poLines.length)return toast('Add at least one product line.',1);
+    const button=$('#osave');button.disabled=true;button.textContent='Creating order...';
+    try{await api('/purchase-orders',{method:'POST',body:{supplier_id:+$('#o1').value,lines:poLines}});poLines=[];toast('Order created');buy()}
+    catch(x){toast(x.message,1);button.disabled=false;button.textContent='Create order'}
+  };
+  document.querySelectorAll('[data-r]').forEach(b=>b.onclick=async()=>{
+    if(!confirm('Receive this purchase order into '+$('#receive-branch').selectedOptions[0].text+'?'))return;
+    b.disabled=true;b.textContent='Receiving...';
+    try{await api('/purchase-orders/'+b.dataset.r+'/receive',{method:'POST',body:{branch_id:+$('#receive-branch').value}});toast('Received into stock');buy()}
+    catch(x){toast(x.message,1);b.disabled=false;b.textContent='Receive'}
+  });
 }
 function drawPo(){
   const P=Object.fromEntries(prods.map(p=>[p.id,p.name]));
-  $('#olines').innerHTML=poLines.map(l=>`<div class="row"><span>${esc(P[l.product_id])} × ${l.qty}</span><span>${money(l.unit_cost_cents)}</span></div>`).join('');
+  const total=poLines.reduce((sum,line)=>sum+line.qty*line.unit_cost_cents,0);
+  $('#olines').innerHTML=poLines.map((l,i)=>`<div class="row"><span><b>${esc(P[l.product_id]||('Product '+l.product_id))}</b><small class="mut"> · ${l.qty} × ${money(l.unit_cost_cents)} each</small></span><span>${money(l.qty*l.unit_cost_cents)} <button class="sm" type="button" data-po-remove="${i}" aria-label="Remove ${esc(P[l.product_id]||'product')}">Remove</button></span></div>`).join('')+
+    (poLines.length?`<div class="total"><span>Order estimate</span><b>${money(total)}</b></div>`:'<p class="mut">No products added yet.</p>');
+  document.querySelectorAll('[data-po-remove]').forEach(b=>b.onclick=()=>{poLines.splice(+b.dataset.poRemove,1);drawPo()});
 }
 
 /* ---------- Returns ---------- */
