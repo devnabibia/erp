@@ -17,5 +17,5 @@ bad=0
 while IFS='|' read -r name n; do
   if [ "$n" != "0" ]; then echo "FAIL  $name: $n"; bad=1; else echo "ok    $name"; fi
 done < <(psql "$(url_for_db "$tmp")" -At -F'|' -f "$here/integrity.sql")
-echo "rows restored: $(psql "$(url_for_db "$tmp")" -Atc "select (select count(*) from sales)||' sales, '||(select count(*) from products)||' products, '||(select count(*) from audit_log)||' audit entries, '||(select count(*) from users)||' users'")"
+echo "rows restored: $(psql "$(url_for_db "$tmp")" -Atc "select (select count(*) from erp.sales)||' sales, '||(select count(*) from erp.products)||' products, '||(select count(*) from erp.audit_log)||' audit entries, '||(select count(*) from erp.users)||' users'")"
 [ "$bad" = 0 ] && echo "RESTORE VERIFIED" || { echo "RESTORE VERIFICATION FAILED" >&2; exit 1; }

@@ -1,5 +1,5 @@
 # Build:  docker build -t erp-rs .      Run:  docker run -p 3000:3000 -e DATABASE_URL=postgres://... -e ADMIN_PASSWORD=... erp-rs
-FROM rust:1 AS build
+FROM rust:1-bookworm AS build
 WORKDIR /app
 COPY . .
 RUN cargo build --release

@@ -1,6 +1,7 @@
 #!/bin/bash
 cd /home/claude/erp
 J='-H content-type:application/json'; B=localhost:3000
+export PGOPTIONS="-c search_path=erp"
 OWNER=postgres://erp_owner:ownerpw@localhost/erp; APP=postgres://erp_app:apppw@localhost/erp
 pkill erp 2>/dev/null; sleep 1
 su postgres -c "psql -qc 'DROP DATABASE IF EXISTS erp WITH (FORCE)' -c 'DROP ROLE IF EXISTS erp_app' -c 'DROP ROLE IF EXISTS erp_owner' -c \"CREATE ROLE erp_owner LOGIN PASSWORD 'ownerpw'\" -c \"CREATE ROLE erp_app LOGIN PASSWORD 'apppw'\" -c 'CREATE DATABASE erp OWNER erp_owner'" 2>&1 | grep -v NOTICE

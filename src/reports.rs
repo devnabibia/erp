@@ -170,10 +170,10 @@ pub async fn range(State(db): State<Db>, Query(q): Query<RangeQ>) -> Result<Json
 /// Text cells are neutralised against spreadsheet formula injection (=, +, -, @) and quoted when needed.
 fn cell(s: &str) -> String {
     let mut t = s.to_string();
-    if t.starts_with(|c| matches!(c, '=' | '+' | '-' | '@' | '\t' | '\r')) {
+    if t.starts_with(['=', '+', '-', '@', '\t', '\r']) {
         t.insert(0, '\'');
     }
-    if t.contains(|c| matches!(c, ',' | '"' | '\n' | '\r')) {
+    if t.contains([',', '"', '\n', '\r']) {
         format!("\"{}\"", t.replace('"', "\"\""))
     } else {
         t
