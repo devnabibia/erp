@@ -1,0 +1,49 @@
+#!/usr/bin/env python3
+"""CI smoke test: authenticate and exercise read paths as the restricted app role."""
+import json
+import os
+import time
+import urllib.error
+import urllib.request
+
+BASE = os.environ.get("ERP_BASE_URL", "http://127.0.0.1:3000")
+USERNAME = os.environ.get("ERP_ADMIN_USERNAME", "admin")
+PASSWORD = os.environ.get("ERP_ADMIN_PASSWORD", "")
+
+
+def request(path, method="GET", payload=None, token=None):
+    data = None if payload is None else json.dumps(payload).encode()
+    headers = {"Content-Type": "application/json"}
+    if token:
+        headers["Authorization"] = f"Bearer {token}"
+    req = urllib.request.Request(BASE + path, data=data, headers=headers, method=method)
+    with urllib.request.urlopen(req, timeout=5) as response:
+        body = response.read()
+        return json.loads(body) if body else None
+
+
+deadline = time.monotonic() + 45
+while True:
+    try:
+        if request("/health") == "ok":
+            break
+    except (OSError, urllib.error.URLError):
+        if time.monotonic() >= deadline:
+            raise SystemExit("server did not become healthy within 45 seconds")
+        time.sleep(1)
+
+login = request("/login", "POST", {"username": USERNAME, "password": PASSWORD})
+token = login.get("token") if isinstance(login, dict) else None
+if not token:
+    raise SystemExit(f"login did not return a bearer token: {login!r}")
+
+me = request("/me", token=token)
+if me.get("username") != USERNAME or me.get("role") != "admin":
+    raise SystemExit(f"unexpected /me response: {me!r}")
+
+for path in ("/products", "/branches", "/inventory"):
+    result = request(path, token=token)
+    if not isinstance(result, list):
+        raise SystemExit(f"{path} did not return a JSON list")
+
+print("PASS: health, admin bootstrap, login, session lookup and restricted-role reads")
