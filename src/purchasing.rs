@@ -63,7 +63,12 @@ async fn load(db: impl sqlx::PgExecutor<'_> + Copy, id: i64) -> Result<PoDetail>
     .bind(id)
     .fetch_all(db)
     .await?;
-    let total_cents = lines.iter().map(|l| l.qty * l.unit_cost_cents).sum();
+    let total_cents = lines.iter().try_fold(0_i64, |sum, line| {
+        let amount = line.qty.checked_mul(line.unit_cost_cents)
+            .ok_or_else(|| AppError::BadRequest("purchase-order amount exceeds the supported limit".into()))?;
+        sum.checked_add(amount)
+            .ok_or_else(|| AppError::BadRequest("purchase-order amount exceeds the supported limit".into()))
+    })?;
     Ok(PoDetail {
         po,
         lines,
@@ -99,7 +104,12 @@ pub async fn create(
             .bind(id).bind(l.product_id).bind(l.qty).bind(l.unit_cost_cents)
             .execute(&mut *tx).await?;
     }
-    let total: i64 = req.lines.iter().map(|l| l.qty * l.unit_cost_cents).sum();
+    let total = req.lines.iter().try_fold(0_i64, |sum, line| {
+        let amount = line.qty.checked_mul(line.unit_cost_cents)
+            .ok_or_else(|| AppError::BadRequest("purchase-order amount exceeds the supported limit".into()))?;
+        sum.checked_add(amount)
+            .ok_or_else(|| AppError::BadRequest("purchase-order amount exceeds the supported limit".into()))
+    })?;
     audit::log(
         &mut tx,
         Some(&me),
@@ -224,8 +234,12 @@ pub async fn receive(
             .bind(line.product_id)
             .execute(&mut *tx)
             .await?;
-        received_units += item.qty;
-        received_total += item.qty * line.unit_cost_cents;
+        received_units = received_units.checked_add(item.qty)
+            .ok_or_else(|| AppError::BadRequest("received quantity exceeds the supported limit".into()))?;
+        let amount = item.qty.checked_mul(line.unit_cost_cents)
+            .and_then(|v| received_total.checked_add(v))
+            .ok_or_else(|| AppError::BadRequest("received amount exceeds the supported limit".into()))?;
+        received_total = amount;
     }
 
     let complete = lines.iter().all(|line| {
