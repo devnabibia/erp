@@ -125,6 +125,17 @@ const money=c=>(c/100).toFixed(2), cents=v=>Math.round((parseFloat(v)||0)*100);
 const rank={cashier:1,manager:2,admin:3};
 let token=sessionStorage.getItem('t'), role=sessionStorage.getItem('r'), user=sessionStorage.getItem('u');
 let prods=[], stock={}, cart=[], poLines=[], custs=[], branchList=[], activeBranch=1, heldCarts=[], checkoutBusy=false;
+const heldCartKey=()=> 'nabibia_one_held_carts_'+(user||'guest');
+function saveHeldCarts(){
+  try{sessionStorage.setItem(heldCartKey(),JSON.stringify(heldCarts));}
+  catch(e){toast('Parked sales could not be saved in this browser session.',1);}
+}
+function loadHeldCarts(){
+  try{
+    const parsed=JSON.parse(sessionStorage.getItem(heldCartKey())||'[]');
+    heldCarts=Array.isArray(parsed)?parsed.filter(h=>h&&Number.isSafeInteger(h.id)&&Number.isSafeInteger(h.branch_id)&&Array.isArray(h.lines)&&h.lines.every(l=>Number.isSafeInteger(l.id)&&Number.isSafeInteger(l.qty)&&l.qty>0)):[];
+  }catch(e){heldCarts=[];}
+}
 const isMgr=()=>rank[role]>=2;
 
 function toast(m,bad){const d=document.createElement('div');d.className='toast'+(bad?' bad':'');d.textContent=m;$('#toasts').append(d);setTimeout(()=>d.remove(),3500)}
@@ -192,6 +203,7 @@ function otpView(u,p){
 
 const tabs=[['dash','Overview',2,dash],['pos','POS',1,pos],['tx','Transactions',1,transactions],['till','Shifts',1,till],['stock','Stock',1,stockV],['branches','Branches',2,branchesV],['buy','Purchasing',2,buy],['ret','Returns',2,ret],['contacts','Contacts',2,contacts],['users','Users',3,usersV],['audit','Audit',3,auditV],['acct','Account',1,acct],['reports','Reports',2,reportsV]];
 function appView(initialTab='pos'){
+  loadHeldCarts();
   $('#app').innerHTML=`<header><div class="brand-lockup"><span class="brand-mark" aria-hidden="true">N</span><span class="brand-name"><strong>Nabibia One</strong><small>BUSINESS MANAGEMENT</small></span></div><nav id="nav"></nav><span class="who">${esc(user)} · ${esc(role)}</span><button class="ghost" id="out">Sign out</button></header><main id="view"></main><footer class="brand-footer">developed by <b>Nabibia Systems</b></footer>`;
   $('#nav').innerHTML=tabs.filter(t=>rank[role]>=t[2]).map(t=>`<button data-t="${t[0]}">${t[1]}</button>`).join('');
   document.querySelectorAll('#nav button').forEach(b=>b.onclick=()=>show(b.dataset.t));
@@ -313,7 +325,7 @@ function holdCart(){
   if(!cart.length)return toast('Add products before parking this sale',1);
   const id=Date.now();
   heldCarts.push({id:id,branch_id:activeBranch,lines:cart.map(x=>({id:x.id,qty:x.qty})),customer_id:$('#cust').value,discount:$('#disc').value,payment:$('#pay').value});
-  cart=[];$('#disc').value='0';$('#cash-received').value='';drawCart();drawHeldCarts();toast('Sale parked on this device');
+  saveHeldCarts();cart=[];$('#disc').value='0';$('#cash-received').value='';drawCart();drawHeldCarts();toast('Sale parked on this device');
 }
 function drawHeldCarts(){
   if(!$('#held-list'))return;
@@ -336,7 +348,7 @@ function drawHeldCarts(){
     const rows=held.lines.filter(line=>prods.some(p=>p.id===line.id)).map(line=>({id:line.id,qty:Math.min(line.qty,stock[line.id]||0)})).filter(line=>line.qty>0);
     cart=rows;$('#cust').value=held.customer_id||'';$('#disc').value=held.discount||'0';$('#pay').value=held.payment||'cash';
     $('#cash-box').hidden=$('#pay').value!=='cash';$('#cash-received').value='';
-    heldCarts=heldCarts.filter(x=>x.id!==held.id);drawCart();drawHeldCarts();
+    heldCarts=heldCarts.filter(x=>x.id!==held.id);saveHeldCarts();drawCart();drawHeldCarts();
     if(rows.length!==held.lines.length)toast('Some parked items were unavailable and have been removed.',1);
   });
 }
