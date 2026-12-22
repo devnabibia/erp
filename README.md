@@ -12,7 +12,7 @@ Nabibia One is a shop-management system built with Rust, Axum, SQLx and PostgreS
 
     APP_DATABASE_URL=postgres://erp_app:pass@host/db BIND=127.0.0.1:8080 cargo run
 
-Configure `APP_DATABASE_URL` for the restricted runtime role, `DATABASE_URL` (or `MIGRATE_DATABASE_URL`) for the schema-owner migration command, and `BIND` for the listen address. `DB_MAX_CONNECTIONS` (default 1) sets the database pool size. For local development, the app falls back to `DATABASE_URL` if `APP_DATABASE_URL` is not set. Migrations are explicit: run `erp migrate` as the schema owner before starting a release; the server does not migrate on startup. Use a recent Rust toolchain (built and tested with 1.97).
+Configure `APP_DATABASE_URL` for the restricted runtime role, `DATABASE_URL` (or `MIGRATE_DATABASE_URL`) for the schema-owner migration command, and `BIND` for the listen address. `DB_MAX_CONNECTIONS` (default 1) sets the database pool size. For local development, the app falls back to `DATABASE_URL` if `APP_DATABASE_URL` is not set. Migrations are explicit: run `erp migrate` as the schema owner before starting a release; the server does not migrate on startup. Use the stable Rust toolchain; CI verifies formatting, compilation, tests, PostgreSQL migrations and the production image.
 
 Open http://localhost:3000 for the web UI (embedded in the binary from `web/index.html`, no separate frontend build step). The interface includes Overview, POS, Transactions, Stock, Branches, Purchasing, Returns, Till, Shifts, Expenses, Invoices, Supplier Bills, Contacts, Reports, Users, Audit and Account. Tabs and actions depend on the signed-in role.
 
@@ -126,21 +126,20 @@ A USB scanner that types the code followed by Enter works as-is.
 
 ## Migrations
 
-The schema lives in `migrations/NNNN_name.sql` and is embedded in the binary. On startup the app applies any
-that are pending (sqlx records them in `_sqlx_migrations`, and takes a lock so several instances can start together).
+The schema lives in `migrations/NNNN_name.sql` and is embedded in the binary. Migrations are explicit: run
+`erp migrate` with the schema-owner connection before starting a release. The web server does not run migrations
+at startup. SQLx records applied versions in `_sqlx_migrations` and takes a lock so concurrent migration commands are safe.
 
-- Change the schema by **adding** a new numbered file (e.g. `0003_add_barcode.sql`). Never edit one that has shipped:
-  the app refuses to start if an applied migration was modified.
-- `0001_init.sql` is idempotent, so a database created by an earlier version (before migrations existed) is adopted
-  safely: nothing is lost, then newer migrations apply on top. This upgrade path was tested with data in place.
-- Migrations only go forward; take a backup (`pg_dump`) before upgrading production.
+- Change the schema by **adding** a new numbered file. Never edit one that has shipped: SQLx detects modified applied migrations.
+- `0001_init.sql` can safely adopt a database created by an earlier version before migrations existed.
+- Migrations only go forward; take a verified backup before upgrading production.
 
 ## Docker
 
     docker build -t erp-rs .
     docker run -p 3000:3000 -e DATABASE_URL=postgres://... -e ADMIN_PASSWORD=... erp-rs
 
-(The Dockerfile is untested; it is a plain two-stage build.)
+The production image is built in CI on every pull request.
 
 Concurrency: checkout, adjustments, returns and PO receiving lock the rows they depend on
 (`SELECT ... FOR UPDATE`, products in id order), so simultaneous tills cannot oversell or double-receive.
