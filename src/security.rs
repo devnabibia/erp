@@ -79,7 +79,7 @@ pub async fn headers(req: Request, next: Next) -> Response {
     set(
         h,
         "permissions-policy",
-        "camera=(), microphone=(), geolocation=(), payment=()",
+        "camera=(self), microphone=(), geolocation=(), payment=()",
     );
     set(h, "cross-origin-opener-policy", "same-origin");
     set(h, "cross-origin-resource-policy", "same-origin");
