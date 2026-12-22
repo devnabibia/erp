@@ -125,12 +125,20 @@ pub async fn get_one(State(db): State<Db>, Path(id): Path<i64>) -> Result<Json<P
     Ok(Json(load(&db, id).await?))
 }
 
+#[derive(Deserialize)]
+pub struct ReceiveRequest { branch_id: Option<i64> }
+
 pub async fn receive(
     State(db): State<Db>,
     Extension(me): Extension<AuthUser>,
     Path(id): Path<i64>,
+    Json(req): Json<ReceiveRequest>,
 ) -> Result<Json<PoDetail>> {
     let mut tx = db.begin().await?;
+    let branch_id = req.branch_id.unwrap_or(1);
+    let branch_active: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM branches WHERE id=$1 AND active)")
+        .bind(branch_id).fetch_one(&mut *tx).await?;
+    if !branch_active { return Err(AppError::BadRequest("branch does not exist or is inactive".into())); }
     let status: String =
         sqlx::query_scalar("SELECT status FROM purchase_orders WHERE id=$1 FOR UPDATE")
             .bind(id)
@@ -148,8 +156,8 @@ pub async fn receive(
     .fetch_all(&mut *tx)
     .await?;
     for l in &lines {
-        sqlx::query("INSERT INTO stock_movements (product_id, qty, kind, ref_id) VALUES ($1,$2, 'purchase', $3)")
-            .bind(l.product_id).bind(l.qty).bind(id).execute(&mut *tx).await?;
+        sqlx::query("INSERT INTO stock_movements (product_id, branch_id, qty, kind, ref_id) VALUES ($1,$2,$3, 'purchase', $4)")
+            .bind(l.product_id).bind(branch_id).bind(l.qty).bind(id).execute(&mut *tx).await?;
         // last-purchase cost
         sqlx::query("UPDATE products SET cost_cents=$1 WHERE id=$2")
             .bind(l.unit_cost_cents)
