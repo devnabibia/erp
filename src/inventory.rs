@@ -21,20 +21,28 @@ pub struct StockRow {
 
 const STOCK_SELECT: &str = "SELECT p.id, p.sku, p.name, p.reorder_level, \
     COALESCE(SUM(m.qty),0)::BIGINT AS on_hand \
-    FROM products p LEFT JOIN stock_movements m ON m.product_id = p.id";
+    FROM products p LEFT JOIN stock_movements m ON m.product_id = p.id AND m.branch_id = $1";
 
-pub async fn stock_levels(State(db): State<Db>) -> Result<Json<Vec<StockRow>>> {
+pub async fn stock_levels(
+    State(db): State<Db>,
+    Extension(me): Extension<AuthUser>,
+) -> Result<Json<Vec<StockRow>>> {
     let rows = sqlx::query_as::<_, StockRow>(&format!(
         "{STOCK_SELECT} WHERE p.active GROUP BY p.id ORDER BY p.name"
     ))
+    .bind(me.branch_id)
     .fetch_all(&db)
     .await?;
     Ok(Json(rows))
 }
 
-pub async fn low_stock(State(db): State<Db>) -> Result<Json<Vec<StockRow>>> {
+pub async fn low_stock(
+    State(db): State<Db>,
+    Extension(me): Extension<AuthUser>,
+) -> Result<Json<Vec<StockRow>>> {
     let rows = sqlx::query_as::<_, StockRow>(&format!(
         "{STOCK_SELECT} WHERE p.active GROUP BY p.id HAVING COALESCE(SUM(m.qty),0) <= p.reorder_level ORDER BY on_hand"))
+        .bind(me.branch_id)
         .fetch_all(&db).await?;
     Ok(Json(rows))
 }
@@ -62,9 +70,10 @@ pub async fn adjust(
         .fetch_one(&mut *tx)
         .await?;
     let on_hand: i64 = sqlx::query_scalar(
-        "SELECT COALESCE(SUM(qty),0)::BIGINT FROM stock_movements WHERE product_id=$1",
+        "SELECT COALESCE(SUM(qty),0)::BIGINT FROM stock_movements WHERE product_id=$1 AND branch_id=$2",
     )
     .bind(a.product_id)
+    .bind(me.branch_id)
     .fetch_one(&mut *tx)
     .await?;
     if on_hand + a.qty < 0 {
@@ -72,13 +81,14 @@ pub async fn adjust(
             "adjustment would make stock negative (on hand: {on_hand})"
         )));
     }
-    sqlx::query("INSERT INTO stock_movements (product_id, qty, kind, note) VALUES ($1,$2, 'adjustment', $3)")
-        .bind(a.product_id).bind(a.qty).bind(&a.note).execute(&mut *tx).await?;
+    sqlx::query("INSERT INTO stock_movements (product_id, qty, kind, note, branch_id) VALUES ($1,$2, 'adjustment', $3, $4)")
+        .bind(a.product_id).bind(a.qty).bind(&a.note).bind(me.branch_id).execute(&mut *tx).await?;
     audit::log(&mut tx, Some(&me), "stock.adjust", "product", Some(a.product_id),
         json!({"qty": a.qty, "note": a.note, "on_hand_before": on_hand, "on_hand_after": on_hand + a.qty})).await?;
     tx.commit().await?;
     let row =
-        sqlx::query_as::<_, StockRow>(&format!("{STOCK_SELECT} WHERE p.id = $1 GROUP BY p.id"))
+        sqlx::query_as::<_, StockRow>(&format!("{STOCK_SELECT} WHERE p.id = $2 GROUP BY p.id"))
+            .bind(me.branch_id)
             .bind(a.product_id)
             .fetch_one(&db)
             .await?;

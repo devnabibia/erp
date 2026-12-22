@@ -122,7 +122,7 @@ pub async fn create(
         };
         sqlx::query("INSERT INTO sale_return_lines (return_id, product_id, qty, refund_cents) VALUES ($1,$2,$3,$4)")
             .bind(ret_id).bind(l.product_id).bind(l.qty).bind(refund).execute(&mut *tx).await?;
-        sqlx::query("INSERT INTO stock_movements (product_id, qty, kind, ref_id) VALUES ($1,$2, 'return', $3)")
+        sqlx::query("INSERT INTO stock_movements (product_id, qty, kind, ref_id, branch_id) VALUES ($1,$2, 'return', $3, (SELECT s.branch_id FROM sales s JOIN sale_returns r ON r.sale_id=s.id WHERE r.id=$3))")
             .bind(l.product_id).bind(l.qty).bind(ret_id).execute(&mut *tx).await?;
         refund_total += refund;
     }

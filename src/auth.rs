@@ -47,6 +47,7 @@ pub struct AuthUser {
     pub id: i64,
     pub username: String,
     pub role: Role,
+    pub branch_id: i64,
 }
 
 fn hex(bytes: &[u8]) -> String {
@@ -81,12 +82,12 @@ pub async fn require(
         ((crate::mfa::idle_secs() / 10).clamp(1, 60)) as f64,
     );
     // A session is valid until it expires (12 h) or has been idle too long; `stale` = last activity is old enough to refresh.
-    let row: Option<(i64, String, String, bool, bool)> = sqlx::query_as(
-        "SELECT u.id, u.username, u.role, u.totp_enabled, (s.last_seen < now() - make_interval(secs => $3)) \
+    let row: Option<(i64, String, String, bool, bool, i64)> = sqlx::query_as(
+        "SELECT u.id, u.username, u.role, u.totp_enabled, (s.last_seen < now() - make_interval(secs => $3)), u.branch_id \
          FROM sessions s JOIN users u ON u.id = s.user_id \
          WHERE s.token_hash = $1 AND s.expires_at > now() AND s.last_seen > now() - make_interval(secs => $2) AND u.active")
         .bind(token_hash(token)).bind(idle).bind(touch).fetch_optional(&db).await?;
-    let (id, username, role_s, mfa_on, stale) = row.ok_or(AppError::Unauthorized)?;
+    let (id, username, role_s, mfa_on, stale, branch_id) = row.ok_or(AppError::Unauthorized)?;
     if stale {
         let _ = sqlx::query("UPDATE sessions SET last_seen = now() WHERE token_hash = $1")
             .bind(token_hash(token))
@@ -107,7 +108,12 @@ pub async fn require(
     {
         return Err(AppError::MfaSetup);
     }
-    req.extensions_mut().insert(AuthUser { id, username, role });
+    req.extensions_mut().insert(AuthUser {
+        id,
+        username,
+        role,
+        branch_id,
+    });
     Ok(next.run(req).await)
 }
 
@@ -317,6 +323,7 @@ pub async fn me(
     let role = format!("{:?}", u.role).to_lowercase();
     Ok(Json(
         serde_json::json!({ "id": u.id, "username": u.username, "mfa_enabled": enabled,
+        "branch_id": u.branch_id, "branch": sqlx::query_scalar::<_, String>("SELECT name FROM branches WHERE id=$1").bind(u.branch_id).fetch_one(&db).await?,
         "mfa_setup_required": !enabled && crate::mfa::required_for(&role), "role": role }),
     ))
 }
@@ -334,6 +341,7 @@ pub struct UserRow {
     role: String,
     active: bool,
     mfa_enabled: bool,
+    branch_id: i64,
 }
 
 pub async fn create_user(
@@ -361,7 +369,7 @@ pub async fn create_user(
         .map_err(|_| AppError::BadRequest("hash failed".into()))??;
     let mut tx = db.begin().await?;
     let row = sqlx::query_as::<_, UserRow>(
-        "INSERT INTO users (username, password_hash, role) VALUES ($1,$2,$3) RETURNING id, username, role, active, totp_enabled AS mfa_enabled")
+        "INSERT INTO users (username, password_hash, role) VALUES ($1,$2,$3) RETURNING id, username, role, active, totp_enabled AS mfa_enabled, branch_id")
         .bind(u.username.trim()).bind(hash).bind(&u.role).fetch_one(&mut *tx).await?;
     audit::log(
         &mut tx,
@@ -379,7 +387,7 @@ pub async fn create_user(
 pub async fn list_users(State(db): State<Db>) -> Result<Json<Vec<UserRow>>> {
     Ok(Json(
         sqlx::query_as::<_, UserRow>(
-            "SELECT id, username, role, active, totp_enabled AS mfa_enabled FROM users ORDER BY id",
+            "SELECT id, username, role, active, totp_enabled AS mfa_enabled, branch_id FROM users ORDER BY id",
         )
         .fetch_all(&db)
         .await?,

@@ -11,7 +11,7 @@ const sleep=ms=>new Promise(r=>setTimeout(r,ms));
   const click=s=>$(s).click();
   ok($('#lf'),'login form shown');
   $('#lu').value='admin';$('#lp').value='adminpass123';$('#lf').requestSubmit();await sleep(800);
-  ok($('#nav')&&$('#nav').children.length===12,'admin nav has 12 tabs');
+  ok($('#nav')&&$('#nav').children.length===13,'admin nav has 13 tabs');
   ok(d.querySelectorAll('.tile').length===1,'POS shows product tile');
   ok(!$('#grid').innerHTML.includes('<b>330'),'product name HTML-escaped (no injected <b>)');
   click('.tile');click('.tile');await sleep(50);

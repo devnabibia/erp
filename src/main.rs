@@ -1,5 +1,6 @@
 mod audit;
 mod auth;
+mod branches;
 mod db;
 mod error;
 mod inventory;
@@ -51,6 +52,7 @@ async fn main() -> anyhow::Result<()> {
     // Any signed-in user (cashier and up): POS counter work.
     let staff = Router::new()
         .route("/me", get(auth::me))
+        .route("/branches", get(branches::list))
         .route("/logout", post(auth::logout))
         .route("/me/password", post(auth::change_password))
         .route("/me/mfa/setup", post(mfa::setup))
@@ -87,6 +89,7 @@ async fn main() -> anyhow::Result<()> {
         .route("/customers/:id/sales", get(pos::list_by_customer))
         .route("/inventory/low-stock", get(inventory::low_stock))
         .route("/inventory/adjust", post(inventory::adjust))
+        .route("/inventory/transfer", post(branches::transfer))
         .route(
             "/purchase-orders",
             post(purchasing::create).get(purchasing::list),
@@ -115,6 +118,9 @@ async fn main() -> anyhow::Result<()> {
         .route("/users/:id/password", post(auth::reset_password))
         .route("/users/:id/mfa/reset", post(mfa::admin_reset))
         .route("/audit", get(audit::list))
+        .route("/branches", post(branches::create))
+        .route("/branches/:id", patch(branches::update))
+        .route("/users/:id/branch", post(branches::assign_user))
         .route_layer(guard(Role::Admin));
 
     let app = Router::new()

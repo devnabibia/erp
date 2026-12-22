@@ -125,12 +125,13 @@ function otpView(u,p){
   $('#of').onsubmit=async e=>{e.preventDefault();const b=$('#of button.pri');b.disabled=true;b.textContent='Verifying...';try{finishLogin(await loginRequest({username:u,password:p,otp:$('#lo').value.trim()}),u)}catch(x){toast(x.message,1)}finally{b.disabled=false;b.textContent='Sign in'}};
 }
 
-const tabs=[['pos','POS',1,pos],['tx','Transactions',1,transactions],['till','Shifts',1,till],['stock','Stock',1,stockV],['dash','Dashboard',2,dash],['buy','Purchasing',2,buy],['ret','Returns',2,ret],['reports','Reports',2,reportsV],['contacts','Contacts',2,contacts],['users','Users',3,usersV],['audit','Audit',3,auditV],['acct','Account',1,acct]];
+const tabs=[['pos','POS',1,pos],['tx','Transactions',1,transactions],['till','Shifts',1,till],['stock','Stock',1,stockV],['dash','Dashboard',2,dash],['buy','Purchasing',2,buy],['ret','Returns',2,ret],['reports','Reports',2,reportsV],['contacts','Contacts',2,contacts],['users','Users',3,usersV],['audit','Audit',3,auditV],['branches','Branches',2,branchesV],['acct','Account',1,acct]];
 function appView(){
   $('#app').innerHTML=`<header><h1>NABIBIA ERP</h1><nav id="nav"></nav><span class="who">${esc(user)} · ${esc(role)}</span><button class="ghost" id="out">Sign out</button></header><main id="view"></main><footer class="brand-footer">developed by <b>Nabibia Systems</b></footer>`;
   $('#nav').innerHTML=tabs.filter(t=>rank[role]>=t[2]).map(t=>`<button data-t="${t[0]}">${t[1]}</button>`).join('');
   document.querySelectorAll('#nav button').forEach(b=>b.onclick=()=>show(b.dataset.t));
   $('#out').onclick=()=>{api('/logout',{method:'POST'}).catch(()=>{});signOut()};
+  api('/me').then(m=>{const w=$('.who');if(w&&m.branch)w.textContent=user+' · '+role+' · '+m.branch}).catch(()=>{});
   show('pos');
 }
 async function show(t){
@@ -436,6 +437,23 @@ async function auditV(){
       $('#aut').innerHTML=(append?$('#aut').innerHTML:'')+(rows||(append?'':'<tr><td colspan="5" class="mut">No entries</td></tr>'));$('#aum').hidden=!before}
     catch(x){toast(x.message,1)}};
   $('#au5').onclick=()=>load(false);$('#aum').onclick=()=>load(true);load(false);
+}
+
+/* ---------- Branches ---------- */
+async function branchesV(){
+  const adm=role==='admin';
+  const [bs,inv,me,us]=await Promise.all([api('/branches'),api('/inventory'),api('/me'),adm?api('/users'):[]]);
+  const open=bs.filter(b=>b.active),opt=(l,sel)=>l.map(b=>`<option value="${b.id}" ${b.id===sel?'selected':''}>${esc(b.name)}</option>`).join('');
+  V().innerHTML=`<div class="card"><h3>Branches</h3><table><tr><th>Name</th><th>Address</th><th>Status</th><th></th></tr>${bs.map(b=>`<tr><td>${esc(b.name)}</td><td>${esc(b.address||'')}</td><td>${b.active?'open':'closed'}</td><td>${adm?`<button class="sm" data-be="${b.id}">Edit</button>`:''}</td></tr>`).join('')}</table></div>
+  <div class="cols">${adm?`<form class="card" id="bf"><h3 id="bft">New branch</h3><label>Name<input id="b1" maxlength="80" required></label><label>Address<input id="b2"></label><label>Status<select id="b3"><option value="1">open</option><option value="0">closed</option></select></label><button class="pri">Save branch</button></form>
+  <form class="card" id="bu"><h3>Staff</h3><label>User<select id="b4">${us.map(u=>`<option value="${u.id}">${esc(u.username)} (${esc((bs.find(b=>b.id===u.branch_id)||{}).name||'')})</option>`).join('')}</select></label><label>Works at<select id="b5">${opt(open)}</select></label><button class="pri">Move user</button></form>`:''}
+  <form class="card" id="bt"><h3>Send stock from ${esc(me.branch)}</h3><label>Product<select id="b6">${inv.filter(i=>i.on_hand>0).map(i=>`<option value="${i.id}">${esc(i.name)} (${i.on_hand})</option>`).join('')}</select></label><label>To<select id="b7">${opt(open.filter(b=>b.id!==me.branch_id))}</select></label><label>Quantity<input id="b8" type="number" min="1" step="1" required></label><button class="pri">Transfer</button></form></div>`;
+  const send=async(path,method,body,msg)=>{try{await api(path,{method,body});toast(msg);branchesV()}catch(x){toast(x.message,1)}};
+  if(adm){let edit=null;
+    document.querySelectorAll('[data-be]').forEach(x=>x.onclick=()=>{const b=bs.find(y=>y.id===+x.dataset.be);edit=b.id;$('#bft').textContent='Edit branch';$('#b1').value=b.name;$('#b2').value=b.address||'';$('#b3').value=b.active?'1':'0'});
+    $('#bf').onsubmit=e=>{e.preventDefault();send(edit?'/branches/'+edit:'/branches',edit?'PATCH':'POST',{name:$('#b1').value,address:$('#b2').value,active:$('#b3').value==='1'},'Branch saved')};
+    $('#bu').onsubmit=e=>{e.preventDefault();send('/users/'+$('#b4').value+'/branch','POST',{branch_id:+$('#b5').value},'User moved')};}
+  $('#bt').onsubmit=e=>{e.preventDefault();send('/inventory/transfer','POST',{product_id:+$('#b6').value,to_branch:+$('#b7').value,qty:+$('#b8').value},'Stock transferred')};
 }
 
 /* ---------- Users & account ---------- */

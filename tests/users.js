@@ -5,7 +5,7 @@ const {JSDOM}=require('jsdom');const sleep=ms=>new Promise(r=>setTimeout(r,ms));
   const w=dom.window,d=w.document,$=s=>d.querySelector(s);const errs=[];w.addEventListener('error',e=>errs.push(e.message));
   const ok=(c,m)=>console.log((c?'PASS ':'FAIL ')+m);const toasts=()=>[...d.querySelectorAll('.toast')].map(t=>t.textContent);
   $('#lu').value='admin';$('#lp').value='adminpass123';$('#lf').requestSubmit();await sleep(700);
-  ok([...d.querySelectorAll('#nav button')].map(b=>b.textContent).join()==='POS,Transactions,Shifts,Stock,Dashboard,Purchasing,Returns,Reports,Contacts,Users,Audit,Account','admin sees Users + Account tabs');
+  ok([...d.querySelectorAll('#nav button')].map(b=>b.textContent).join()==='POS,Transactions,Shifts,Stock,Dashboard,Purchasing,Returns,Reports,Contacts,Users,Audit,Branches,Account','admin sees Users + Account tabs');
   d.querySelector('[data-t=users]').click();await sleep(500);
   $('#u1').value='<i>sam</i>';$('#u2').value='samspassword1';$('#u3').value='cashier';$('#uf').requestSubmit();await sleep(600);
   ok(toasts().includes('User created'),'user created from UI');

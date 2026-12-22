@@ -88,11 +88,13 @@ pub async fn create(
         return Err(AppError::BadRequest("qty must be > 0 and cost >= 0".into()));
     }
     let mut tx = db.begin().await?;
-    let id: i64 =
-        sqlx::query_scalar("INSERT INTO purchase_orders (supplier_id) VALUES ($1) RETURNING id")
-            .bind(req.supplier_id)
-            .fetch_one(&mut *tx)
-            .await?;
+    let id: i64 = sqlx::query_scalar(
+        "INSERT INTO purchase_orders (supplier_id, branch_id) VALUES ($1,$2) RETURNING id",
+    )
+    .bind(req.supplier_id)
+    .bind(me.branch_id)
+    .fetch_one(&mut *tx)
+    .await?;
     for l in &req.lines {
         sqlx::query("INSERT INTO purchase_order_lines (po_id, product_id, qty, unit_cost_cents) VALUES ($1,$2,$3,$4)")
             .bind(id).bind(l.product_id).bind(l.qty).bind(l.unit_cost_cents)
@@ -148,7 +150,7 @@ pub async fn receive(
     .fetch_all(&mut *tx)
     .await?;
     for l in &lines {
-        sqlx::query("INSERT INTO stock_movements (product_id, qty, kind, ref_id) VALUES ($1,$2, 'purchase', $3)")
+        sqlx::query("INSERT INTO stock_movements (product_id, qty, kind, ref_id, branch_id) VALUES ($1,$2, 'purchase', $3, (SELECT branch_id FROM purchase_orders WHERE id=$3))")
             .bind(l.product_id).bind(l.qty).bind(id).execute(&mut *tx).await?;
         // last-purchase cost
         sqlx::query("UPDATE products SET cost_cents=$1 WHERE id=$2")

@@ -4,7 +4,7 @@
 \set QUIET on
 SET search_path TO erp;
 SELECT 'products with negative stock', COUNT(*) FROM (
-  SELECT p.id FROM products p JOIN stock_movements m ON m.product_id = p.id GROUP BY p.id HAVING SUM(m.qty) < 0) t
+  SELECT p.id FROM products p JOIN stock_movements m ON m.product_id = p.id GROUP BY p.id, m.branch_id HAVING SUM(m.qty) < 0) t
 UNION ALL
 SELECT 'sales whose lines do not add up to the subtotal', COUNT(*) FROM sales s
   WHERE s.subtotal_cents <> COALESCE((SELECT SUM(qty * unit_price_cents) FROM sale_lines WHERE sale_id = s.id), 0)

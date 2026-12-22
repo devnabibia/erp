@@ -90,9 +90,9 @@ pub async fn checkout(
         return Err(AppError::Conflict("open your till before selling".into()));
     }
     let sale_id: i64 = sqlx::query_scalar(
-        "INSERT INTO sales (customer_id, user_id, session_id, subtotal_cents, discount_cents, total_cents, payment_method) \
-         VALUES ($1,$2,$3,0,0,0,$4) RETURNING id")
-        .bind(req.customer_id).bind(user.id).bind(session_id).bind(&req.payment_method)
+        "INSERT INTO sales (customer_id, user_id, session_id, subtotal_cents, discount_cents, total_cents, payment_method, branch_id) \
+         VALUES ($1,$2,$3,0,0,0,$4,$5) RETURNING id")
+        .bind(req.customer_id).bind(user.id).bind(session_id).bind(&req.payment_method).bind(user.branch_id)
         .fetch_one(&mut *tx).await?;
 
     let mut subtotal = 0i64;
@@ -112,9 +112,10 @@ pub async fn checkout(
         .ok_or_else(|| AppError::BadRequest(format!("unknown product {}", l.product_id)))?;
         // Counts earlier lines of this cart too, since their movements are already inserted.
         let on_hand: i64 = sqlx::query_scalar(
-            "SELECT COALESCE(SUM(qty),0)::BIGINT FROM stock_movements WHERE product_id=$1",
+            "SELECT COALESCE(SUM(qty),0)::BIGINT FROM stock_movements WHERE product_id=$1 AND branch_id=$2",
         )
         .bind(l.product_id)
+        .bind(user.branch_id)
         .fetch_one(&mut *tx)
         .await?;
         if on_hand < l.qty {
@@ -124,8 +125,8 @@ pub async fn checkout(
         }
         sqlx::query("INSERT INTO sale_lines (sale_id, product_id, qty, unit_price_cents) VALUES ($1,$2,$3,$4)")
             .bind(sale_id).bind(l.product_id).bind(l.qty).bind(price).execute(&mut *tx).await?;
-        sqlx::query("INSERT INTO stock_movements (product_id, qty, kind, ref_id) VALUES ($1,$2, 'sale', $3)")
-            .bind(l.product_id).bind(-l.qty).bind(sale_id).execute(&mut *tx).await?;
+        sqlx::query("INSERT INTO stock_movements (product_id, qty, kind, ref_id, branch_id) VALUES ($1,$2, 'sale', $3, $4)")
+            .bind(l.product_id).bind(-l.qty).bind(sale_id).bind(user.branch_id).execute(&mut *tx).await?;
         subtotal += price * l.qty;
     }
     if req.discount_cents > subtotal {
