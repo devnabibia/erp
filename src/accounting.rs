@@ -1,0 +1,236 @@
+//! Double-entry general ledger: manual posted journals and trial balance.
+use crate::{audit, auth::AuthUser, db::Db, error::{AppError, Result}};
+use axum::{extract::{Query, State}, Extension, Json};
+use serde::{Deserialize, Serialize};
+use serde_json::json;
+use sqlx::FromRow;
+
+#[derive(Serialize, FromRow)]
+pub struct Account {
+    id: i64,
+    code: String,
+    name: String,
+    account_type: String,
+    parent_id: Option<i64>,
+    is_system: bool,
+    active: bool,
+}
+
+#[derive(Deserialize)]
+pub struct NewAccount {
+    code: String,
+    name: String,
+    account_type: String,
+    parent_id: Option<i64>,
+}
+
+#[derive(Deserialize)]
+pub struct NewJournal {
+    entry_date: String,
+    description: String,
+    reference: Option<String>,
+    lines: Vec<NewJournalLine>,
+}
+
+#[derive(Deserialize)]
+pub struct NewJournalLine {
+    account_id: i64,
+    description: Option<String>,
+    debit_cents: i64,
+    credit_cents: i64,
+}
+
+#[derive(Deserialize)]
+pub struct JournalQuery {
+    from: Option<String>,
+    to: Option<String>,
+    limit: Option<i64>,
+}
+
+#[derive(Serialize, FromRow)]
+pub struct JournalRow {
+    id: i64,
+    entry_date: String,
+    description: String,
+    reference: Option<String>,
+    created_by: i64,
+    username: String,
+    debit_cents: i64,
+    credit_cents: i64,
+    created_at: String,
+}
+
+fn clean(value: Option<String>, max: usize) -> Option<String> {
+    value.map(|s| s.trim().chars().take(max).collect::<String>())
+        .filter(|s| !s.is_empty())
+}
+
+pub async fn accounts(State(db): State<Db>) -> Result<Json<Vec<Account>>> {
+    let rows = sqlx::query_as::<_, Account>(
+        "SELECT id,code,name,account_type,parent_id,is_system,active
+         FROM gl_accounts ORDER BY code")
+        .fetch_all(&db).await?;
+    Ok(Json(rows))
+}
+
+pub async fn create_account(
+    State(db): State<Db>,
+    Extension(me): Extension<AuthUser>,
+    Json(req): Json<NewAccount>,
+) -> Result<Json<Account>> {
+    let code = req.code.trim();
+    let name = req.name.trim();
+    if code.is_empty() || code.chars().count() > 20 || name.is_empty() || name.chars().count() > 120 {
+        return Err(AppError::BadRequest("account code must be 1–20 characters and name 1–120 characters".into()));
+    }
+    if !["asset","liability","equity","income","expense"].contains(&req.account_type.as_str()) {
+        return Err(AppError::BadRequest("account_type must be asset, liability, equity, income or expense".into()));
+    }
+    let row = sqlx::query_as::<_, Account>(
+        "INSERT INTO gl_accounts(code,name,account_type,parent_id)
+         VALUES($1,$2,$3,$4)
+         RETURNING id,code,name,account_type,parent_id,is_system,active")
+        .bind(code).bind(name).bind(&req.account_type).bind(req.parent_id)
+        .fetch_one(&db).await
+        .map_err(|e| {
+            if let sqlx::Error::Database(ref db_err) = e {
+                if db_err.code().as_deref() == Some("23505") {
+                    return AppError::Conflict("an account with that code already exists".into());
+                }
+                if db_err.code().as_deref() == Some("23503") {
+                    return AppError::BadRequest("parent account does not exist".into());
+                }
+            }
+            AppError::Database(e)
+        })?;
+    audit::log(&mut db.begin().await?, Some(&me), "ledger.account.create", "gl_account", Some(row.id),
+        json!({"code":row.code,"name":row.name,"account_type":row.account_type})).await?;
+    Ok(Json(row))
+}
+
+pub async fn journals(
+    State(db): State<Db>,
+    Query(q): Query<JournalQuery>,
+) -> Result<Json<Vec<JournalRow>>> {
+    let from = clean(q.from, 10);
+    let to = clean(q.to, 10);
+    for d in [&from, &to].into_iter().flatten() {
+        if !crate::reports::valid_date(d) {
+            return Err(AppError::BadRequest("dates must be real calendar dates like 2026-12-31".into()));
+        }
+    }
+    if let (Some(a), Some(b)) = (&from, &to) {
+        if a > b { return Err(AppError::BadRequest("'from' must not be after 'to'".into())); }
+    }
+    let after: Option<String> = match &to {
+        Some(t) => Some(sqlx::query_scalar("SELECT to_char($1::date + 1,'YYYY-MM-DD')").bind(t).fetch_one(&db).await?),
+        None => None,
+    };
+    let rows = sqlx::query_as::<_, JournalRow>(
+        "SELECT j.id,to_char(j.entry_date,'YYYY-MM-DD') AS entry_date,j.description,j.reference,
+                j.created_by,u.username,
+                COALESCE(SUM(l.debit_cents),0)::BIGINT AS debit_cents,
+                COALESCE(SUM(l.credit_cents),0)::BIGINT AS credit_cents,
+                j.created_at
+         FROM journal_entries j
+         JOIN users u ON u.id=j.created_by
+         JOIN journal_lines l ON l.journal_entry_id=j.id
+         WHERE ($1::text IS NULL OR j.entry_date >= $1::date)
+           AND ($2::text IS NULL OR j.entry_date < $2::date)
+         GROUP BY j.id,u.username
+         ORDER BY j.entry_date DESC,j.id DESC LIMIT $3")
+        .bind(from).bind(after).bind(q.limit.unwrap_or(200).clamp(1,500))
+        .fetch_all(&db).await?;
+    Ok(Json(rows))
+}
+
+pub async fn create_journal(
+    State(db): State<Db>,
+    Extension(me): Extension<AuthUser>,
+    Json(req): Json<NewJournal>,
+) -> Result<Json<JournalRow>> {
+    let description = req.description.trim();
+    if !crate::reports::valid_date(&req.entry_date) {
+        return Err(AppError::BadRequest("entry_date must be a real calendar date (YYYY-MM-DD)".into()));
+    }
+    if description.is_empty() || description.chars().count() > 500 {
+        return Err(AppError::BadRequest("description must be 1–500 characters".into()));
+    }
+    if req.lines.len() < 2 || req.lines.len() > 100 {
+        return Err(AppError::BadRequest("a journal entry must contain between 2 and 100 lines".into()));
+    }
+    let reference = clean(req.reference, 120);
+    let mut debit_total = 0_i64;
+    let mut credit_total = 0_i64;
+    for line in &req.lines {
+        if line.account_id <= 0 || line.debit_cents < 0 || line.credit_cents < 0
+            || (line.debit_cents == 0) == (line.credit_cents == 0) {
+            return Err(AppError::BadRequest("each line must have a valid account and exactly one positive debit or credit".into()));
+        }
+        debit_total = debit_total.checked_add(line.debit_cents)
+            .ok_or_else(|| AppError::BadRequest("journal debit total is too large".into()))?;
+        credit_total = credit_total.checked_add(line.credit_cents)
+            .ok_or_else(|| AppError::BadRequest("journal credit total is too large".into()))?;
+    }
+    if debit_total == 0 || debit_total != credit_total {
+        return Err(AppError::BadRequest("journal entry is not balanced: total debits must equal total credits".into()));
+    }
+
+    let mut tx = db.begin().await?;
+    for line in &req.lines {
+        let active: bool = sqlx::query_scalar("SELECT active FROM gl_accounts WHERE id=$1")
+            .bind(line.account_id).fetch_optional(&mut *tx).await?
+            .ok_or_else(|| AppError::BadRequest(format!("account {} does not exist", line.account_id)))?;
+        if !active {
+            return Err(AppError::BadRequest(format!("account {} is inactive", line.account_id)));
+        }
+    }
+    let id: i64 = sqlx::query_scalar(
+        "INSERT INTO journal_entries(entry_date,description,reference,created_by)
+         VALUES($1::date,$2,$3,$4) RETURNING id")
+        .bind(&req.entry_date).bind(description).bind(&reference).bind(me.id)
+        .fetch_one(&mut *tx).await?;
+    for line in &req.lines {
+        let line_description = clean(line.description.clone(), 250);
+        sqlx::query(
+            "INSERT INTO journal_lines(journal_entry_id,account_id,description,debit_cents,credit_cents)
+             VALUES($1,$2,$3,$4,$5)")
+            .bind(id).bind(line.account_id).bind(line_description)
+            .bind(line.debit_cents).bind(line.credit_cents)
+            .execute(&mut *tx).await?;
+    }
+    audit::log(&mut tx, Some(&me), "ledger.journal.post", "journal_entry", Some(id),
+        json!({"entry_date":req.entry_date,"debit_cents":debit_total,"credit_cents":credit_total,"line_count":req.lines.len()})).await?;
+    let row = sqlx::query_as::<_, JournalRow>(
+        "SELECT j.id,to_char(j.entry_date,'YYYY-MM-DD') AS entry_date,j.description,j.reference,
+                j.created_by,u.username,
+                COALESCE(SUM(l.debit_cents),0)::BIGINT AS debit_cents,
+                COALESCE(SUM(l.credit_cents),0)::BIGINT AS credit_cents,j.created_at
+         FROM journal_entries j JOIN users u ON u.id=j.created_by
+         JOIN journal_lines l ON l.journal_entry_id=j.id
+         WHERE j.id=$1 GROUP BY j.id,u.username")
+        .bind(id).fetch_one(&mut *tx).await?;
+    tx.commit().await?;
+    Ok(Json(row))
+}
+
+pub async fn trial_balance(State(db): State<Db>) -> Result<Json<Vec<serde_json::Value>>> {
+    let rows: Vec<(i64,String,String,String,i64,i64)> = sqlx::query_as(
+        "SELECT a.id,a.code,a.name,a.account_type,
+                COALESCE(SUM(l.debit_cents),0)::BIGINT AS debits,
+                COALESCE(SUM(l.credit_cents),0)::BIGINT AS credits
+         FROM gl_accounts a
+         LEFT JOIN journal_lines l ON l.account_id=a.id
+         LEFT JOIN journal_entries j ON j.id=l.journal_entry_id AND j.status='posted'
+         GROUP BY a.id ORDER BY a.code")
+        .fetch_all(&db).await?;
+    let result: Vec<_> = rows.into_iter().map(|(id,code,name,account_type,debits,credits)| {
+        let balance = match account_type.as_str() {
+            "asset" | "expense" => debits - credits,
+            _ => credits - debits,
+        };
+        json!({"account_id":id,"code":code,"name":name,"account_type":account_type,
+               "debits_cents":debits,"credits_cents":credits,"balance_cents":balance})
+    }).collect();
+    Ok(Json(result))
+}
