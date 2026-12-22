@@ -267,7 +267,7 @@ async function dash(){
   const st=(l,v)=>`<div class="stat"><span>${l}</span><b>${v}</b></div>`;
   const lowStock=rows=>rows.map(i=>`<div class="row"><span>${esc(i.name)}</span><b>${i.on_hand}</b></div>`).join('')||'<p class="mut">Nothing low</p>';
   V().innerHTML=`<div class="stats">${st('Sales today',s.sales_today)}${st('Net revenue today',money(s.net_revenue_today_cents))}${st('Net revenue total',money(s.net_revenue_total_cents))}
-   ${st('Refunds total',money(s.refunds_total_cents))}${st('Inventory value',money(s.inventory_value_cents))}${st('Low-stock items',s.low_stock_items)}${st('Open POs',s.open_purchase_orders)}</div>
+   ${st('Refunds total',money(s.refunds_total_cents))}${st('Inventory value',money(s.inventory_value_cents))}${st('Low-stock items · all branches',s.low_stock_items)}${st('Open POs',s.open_purchase_orders)}</div>
    <div class="cols"><div class="card"><h3>Top products · all branches</h3>${s.top_products.map(t=>`<div class="row"><span>${esc(t.name)}</span><span class="mut">${t.units} sold</span><b>${money(t.revenue_cents)}</b></div>`).join('')||'<p class="mut">No sales yet</p>'}</div>
    <div class="card"><h3>Low stock by branch</h3><label>Branch<select id="dash-branch">${branchList.map(b=>`<option value="${b.id}">${esc(b.name)}</option>`).join('')}</select></label><div id="dash-low-stock"></div></div></div>`;
   const loadLow=async()=>{try{const rows=await api('/inventory/low-stock?branch_id='+$('#dash-branch').value);$('#dash-low-stock').innerHTML=lowStock(rows)}catch(e){toast(e.message,1)}};
