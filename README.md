@@ -19,7 +19,7 @@ Open http://localhost:3000 for the web UI (embedded in the binary from `web/inde
 Cashiers can sell, manage their own shifts and tills, and review their own receipts. Managers can manage catalogue, purchasing, stock, branches, expenses, invoices, supplier bills and reports. Admins can manage users, MFA resets and audit history.
 
 Money is integer cents everywhere. Stock is an append-only ledger (`stock_movements`);
-on-hand = SUM(qty). Purchases, sales and adjustments all write to it, inside transactions.
+on-hand = SUM(qty). Purchases, sales, returns and adjustments all write to it, inside transactions. Checkout snapshots each line's unit cost; returns reverse revenue/payment and COGS using that snapshot. Negative stock adjustments post inventory shrinkage expense; positive adjustments post inventory gains. Historical sale costs migrated from current product costs are estimates because original checkout costs were not retained.
 
 | Module | Endpoints |
 |---|---|
@@ -28,7 +28,7 @@ on-hand = SUM(qty). Purchases, sales and adjustments all write to it, inside tra
 | Inventory | `GET /inventory` (combined total), `GET /inventory/low-stock?branch_id=`, `GET /inventory/movements` (manager), `POST /inventory/adjust` (manager; optional `branch_id`) |
 | Branches | `GET/POST /branches`, `GET /branches/:id/stock`, `GET/POST /stock-transfers` (manager for create/transfer). Transfers write paired ledger entries atomically. |
 | Purchasing | `POST/GET /purchase-orders`, `GET /purchase-orders/:id`, `POST /purchase-orders/:id/receive` (optional `branch_id`) |
-| Returns (manager) | `POST/GET /sales/:id/returns`; returned stock goes back to the original sale branch |
+| Returns (manager) | `POST/GET /sales/:id/returns`; returned stock goes back to the original sale branch and automatically reverses revenue/payment and historical COGS in the ledger |
 | Shifts | Staff: `GET /shifts/current`, `GET /shifts/mine`, `POST /shifts/start`, `POST /shifts/end`; managers: `GET /shifts`, `GET /shifts/:id` |
 | Till | `POST /till/open`, `GET /till/current`, `POST /till/movements`, `POST /till/close`, `GET /till/mine`; managers: `GET /till/sessions`, `GET /till/sessions/:id`, `POST /till/sessions/:id/force-close` |
 | Expenses | `POST/GET /expenses`, `GET /expenses/summary` (manager) |

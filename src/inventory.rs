@@ -76,10 +76,8 @@ pub async fn adjust(
         .bind(branch_id).fetch_one(&mut *tx).await?;
     if !branch_active { return Err(AppError::BadRequest("branch does not exist or is inactive".into())); }
     // Lock the product row so concurrent stock changes for it are serialised.
-    sqlx::query("SELECT id FROM products WHERE id=$1 FOR UPDATE")
-        .bind(a.product_id)
-        .fetch_one(&mut *tx)
-        .await?;
+    let cost: i64 = sqlx::query_scalar("SELECT cost_cents FROM products WHERE id=$1 FOR UPDATE")
+        .bind(a.product_id).fetch_one(&mut *tx).await?;
     let on_hand: i64 = sqlx::query_scalar(
         "SELECT COALESCE(SUM(qty),0)::BIGINT FROM stock_movements WHERE product_id=$1 AND branch_id=$2",
     )
@@ -94,10 +92,33 @@ pub async fn adjust(
             "adjustment would make stock negative (on hand: {on_hand})"
         )));
     }
-    sqlx::query("INSERT INTO stock_movements (product_id, branch_id, qty, kind, note) VALUES ($1,$2,$3, 'adjustment', $4)")
-        .bind(a.product_id).bind(branch_id).bind(a.qty).bind(&a.note).execute(&mut *tx).await?;
+    let amount = cost.checked_mul(a.qty.checked_abs()
+        .ok_or_else(|| AppError::BadRequest("adjustment quantity exceeds the supported limit".into()))?)
+        .ok_or_else(|| AppError::BadRequest("adjustment value exceeds the supported limit".into()))?;
+    let movement_id: i64 = sqlx::query_scalar(
+        "INSERT INTO stock_movements (product_id, branch_id, qty, kind, note) VALUES ($1,$2,$3,'adjustment',$4) RETURNING id"
+    ).bind(a.product_id).bind(branch_id).bind(a.qty).bind(&a.note).fetch_one(&mut *tx).await?;
+    if amount > 0 {
+        let (debit, credit) = if a.qty < 0 { ("6100", "1200") } else { ("1200", "4100") };
+        crate::accounting::post_system_journal(
+            &mut tx, me.id, "stock_adjustment", movement_id,
+            &format!("Stock adjustment #{movement_id}"),
+            Some(&format!("stock-adjustment:{movement_id}")),
+            vec![
+                crate::accounting::SystemJournalLine {
+                    account_code: debit,
+                    description: Some(if a.qty < 0 { "Inventory shrinkage" } else { "Inventory gain" }.into()),
+                    debit_cents: amount, credit_cents: 0,
+                },
+                crate::accounting::SystemJournalLine {
+                    account_code: credit, description: Some("Inventory adjustment".into()),
+                    debit_cents: 0, credit_cents: amount,
+                },
+            ],
+        ).await?;
+    }
     audit::log(&mut tx, Some(&me), "stock.adjust", "product", Some(a.product_id),
-        json!({"qty": a.qty, "branch_id": branch_id, "note": a.note, "on_hand_before": on_hand, "on_hand_after": adjusted})).await?;
+        json!({"qty": a.qty, "branch_id": branch_id, "note": a.note, "movement_id": movement_id, "value_cents": amount, "on_hand_before": on_hand, "on_hand_after": adjusted})).await?;
     tx.commit().await?;
     let row = sqlx::query_as::<_, StockRow>(
         "SELECT p.id,p.sku,p.name,p.reorder_level,COALESCE(SUM(m.qty),0)::BIGINT AS on_hand

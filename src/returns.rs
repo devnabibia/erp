@@ -93,9 +93,10 @@ pub async fn create(
         .bind(sale_id).bind(user.id).bind(session_id).bind(&req.reason).fetch_one(&mut *tx).await?;
 
     let mut refund_total = 0i64;
+    let mut returned_cost = 0i64;
     for l in &req.lines {
-        let (sold, price): (i64, i64) = sqlx::query_as(
-            "SELECT COALESCE(SUM(qty),0)::BIGINT, COALESCE(MAX(unit_price_cents),0)::BIGINT FROM sale_lines WHERE sale_id=$1 AND product_id=$2")
+        let (sold, price, unit_cost): (i64, i64, i64) = sqlx::query_as(
+            "SELECT COALESCE(SUM(qty),0)::BIGINT, COALESCE(MAX(unit_price_cents),0)::BIGINT, COALESCE(MAX(unit_cost_cents),0)::BIGINT FROM sale_lines WHERE sale_id=$1 AND product_id=$2")
             .bind(sale_id).bind(l.product_id).fetch_one(&mut *tx).await?;
         if sold == 0 {
             return Err(AppError::BadRequest(format!(
@@ -122,6 +123,10 @@ pub async fn create(
         } else {
             0
         };
+        let line_cost = unit_cost.checked_mul(l.qty)
+            .and_then(|amount| returned_cost.checked_add(amount))
+            .ok_or_else(|| AppError::BadRequest("returned inventory cost exceeds the supported limit".into()))?;
+        returned_cost = line_cost;
         sqlx::query("INSERT INTO sale_return_lines (return_id, product_id, qty, refund_cents) VALUES ($1,$2,$3,$4)")
             .bind(ret_id).bind(l.product_id).bind(l.qty).bind(refund).execute(&mut *tx).await?;
         sqlx::query("INSERT INTO stock_movements (product_id, branch_id, qty, kind, ref_id) VALUES ($1,$2,$3, 'return', $4)")
@@ -134,8 +139,40 @@ pub async fn create(
         .bind(ret_id)
         .execute(&mut *tx)
         .await?;
+    let refund_account = match method.as_str() {
+        "cash" => "1000", "credit" => "1100", "card" | "mobile" => "1010",
+        other => return Err(AppError::BadRequest(format!("unsupported original payment method: {other}"))),
+    };
+    let mut journal = Vec::new();
+    if refund_total > 0 {
+        journal.push(crate::accounting::SystemJournalLine {
+            account_code: "4000", description: Some("Sales return".into()),
+            debit_cents: refund_total, credit_cents: 0,
+        });
+        journal.push(crate::accounting::SystemJournalLine {
+            account_code: refund_account, description: Some("Customer refund".into()),
+            debit_cents: 0, credit_cents: refund_total,
+        });
+    }
+    if returned_cost > 0 {
+        journal.push(crate::accounting::SystemJournalLine {
+            account_code: "1200", description: Some("Returned inventory restored".into()),
+            debit_cents: returned_cost, credit_cents: 0,
+        });
+        journal.push(crate::accounting::SystemJournalLine {
+            account_code: "5000", description: Some("Reverse cost of returned goods".into()),
+            debit_cents: 0, credit_cents: returned_cost,
+        });
+    }
+    if !journal.is_empty() {
+        crate::accounting::post_system_journal(
+            &mut tx, user.id, "sale_return", ret_id,
+            &format!("Return #{ret_id} for sale #{sale_id}"),
+            Some(&format!("sale-return:{ret_id}")), journal,
+        ).await?;
+    }
     audit::log(&mut tx, Some(&user), "sale.return", "sale_return", Some(ret_id), json!({
-        "sale_id": sale_id, "refund_cents": refund_total, "reason": req.reason, "payment_method": method,
+        "sale_id": sale_id, "refund_cents": refund_total, "returned_cost_cents": returned_cost, "reason": req.reason, "payment_method": method,
         "lines": req.lines.iter().map(|l| json!({"product_id": l.product_id, "qty": l.qty})).collect::<Vec<_>>(),
     })).await?;
     tx.commit().await?;
