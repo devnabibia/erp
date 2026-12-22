@@ -111,4 +111,54 @@ if income_statement.get("totals", {}).get("expenses_cents") != expense_amount:
 if income_statement.get("totals", {}).get("net_profit_cents") != -expense_amount:
     raise SystemExit(f"income statement net result is incorrect: {income_statement!r}")
 
-print("PASS: health, login, restricted-role reads, manual and automatic balanced journal posting, trial balance and financial statements")
+# Return and stock-adjustment accounting: exercise a complete stock -> sale -> return cycle.
+product = request("/products", "POST", {
+    "sku": "CI-RETURN-001", "name": "CI return accounting item",
+    "price_cents": 2500, "cost_cents": 1000, "reorder_level": 0,
+}, token=token)
+product_id = product.get("id")
+if not product_id:
+    raise SystemExit(f"could not create CI product: {product!r}")
+
+adjustment = request("/inventory/adjust", "POST", {
+    "product_id": product_id, "qty": 5, "branch_id": 1, "note": "CI opening stock",
+}, token=token)
+if adjustment.get("on_hand") != 5:
+    raise SystemExit(f"positive stock adjustment failed: {adjustment!r}")
+
+sale = request("/sales", "POST", {
+    "branch_id": 1, "payment_method": "cash",
+    "lines": [{"product_id": product_id, "qty": 2}],
+}, token=token)
+sale_id = sale.get("id")
+if not sale_id:
+    raise SystemExit(f"CI sale failed: {sale!r}")
+
+returned = request(f"/sales/{sale_id}/returns", "POST", {
+    "reason": "CI return accounting", "lines": [{"product_id": product_id, "qty": 1}],
+}, token=token)
+if not returned.get("id") or returned.get("refund_cents") != 2500:
+    raise SystemExit(f"CI sales return failed: {returned!r}")
+
+entries = request("/journal-entries?limit=500", token=token)
+expected = {
+    f"Stock adjustment #{adjustment.get('id')}": 5000,
+    f"Sale #{sale_id}": 4500,
+    f"Return #{returned.get('id')} for sale #{sale_id}": 3500,
+}
+for description, amount in expected.items():
+    entry = next((item for item in entries if item.get("description") == description), None)
+    if not entry or entry.get("debit_cents") != amount or entry.get("credit_cents") != amount:
+        raise SystemExit(f"missing or unbalanced operational journal {description!r}: {entry!r}")
+
+# One returned unit is restored; one remains sold, so three units remain in stock.
+stock = request("/branches/1/stock", token=token)
+stock_row = next((item for item in stock if item.get("id") == product_id), None)
+if not stock_row or stock_row.get("on_hand") != 4:
+    raise SystemExit(f"stock quantity after sale and return is incorrect: {stock_row!r}")
+
+trial = request("/reports/trial-balance", token=token)
+if sum(x["debits_cents"] for x in trial) != sum(x["credits_cents"] for x in trial):
+    raise SystemExit("trial balance became unbalanced after return and stock adjustment posting")
+
+print("PASS: health, login, restricted-role reads, manual and automatic balanced journal posting, trial balance, financial statements, stock adjustments and sales returns")
