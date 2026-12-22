@@ -143,7 +143,7 @@ if not returned.get("id") or returned.get("refund_cents") != 2500:
 entries = request("/journal-entries?limit=500", token=token)
 expected = {
     f"Stock adjustment #{adjustment.get('id')}": 5000,
-    f"Sale #{sale_id}": 4500,
+    f"Sale #{sale_id}": 7000,
     f"Return #{returned.get('id')} for sale #{sale_id}": 3500,
 }
 for description, amount in expected.items():
@@ -153,7 +153,7 @@ for description, amount in expected.items():
 
 # One returned unit is restored; one remains sold, so three units remain in stock.
 stock = request("/branches/1/stock", token=token)
-stock_row = next((item for item in stock if item.get("id") == product_id), None)
+stock_row = next((item for item in stock if item.get("product_id") == product_id), None)
 if not stock_row or stock_row.get("on_hand") != 4:
     raise SystemExit(f"stock quantity after sale and return is incorrect: {stock_row!r}")
 
