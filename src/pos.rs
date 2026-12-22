@@ -75,10 +75,13 @@ pub async fn checkout(
     if req.lines.is_empty() {
         return Err(AppError::BadRequest("cart is empty".into()));
     }
-    if !["cash", "card", "mobile"].contains(&req.payment_method.as_str()) {
+    if !["cash", "card", "mobile", "credit"].contains(&req.payment_method.as_str()) {
         return Err(AppError::BadRequest(
-            "payment_method must be cash, card or mobile".into(),
+            "payment_method must be cash, card, mobile or credit".into(),
         ));
+    }
+    if req.payment_method == "credit" && req.customer_id.is_none() {
+        return Err(AppError::BadRequest("credit sales must be linked to a customer".into()));
     }
     if req.discount_cents < 0 {
         return Err(AppError::BadRequest("discount must be >= 0".into()));
