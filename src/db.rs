@@ -3,13 +3,6 @@ use sqlx::PgPool;
 
 pub type Db = PgPool;
 
-/// Set SKIP_MIGRATIONS=true when the schema has already been provisioned externally.
-fn migrations_skipped() -> bool {
-    std::env::var("SKIP_MIGRATIONS")
-        .map(|v| v.eq_ignore_ascii_case("true"))
-        .unwrap_or(false)
-}
-
 /// SQL expression for "now" as UTC text (same expression the schema uses for column defaults).
 pub const NOW: &str = "to_char(now() AT TIME ZONE 'UTC', 'YYYY-MM-DD HH24:MI:SS')";
 /// SQL expression for today's date (UTC) as text, to compare with LEFT(created_at, 10).
@@ -67,27 +60,14 @@ async fn migrate_in_erp(pool: &PgPool) -> anyhow::Result<()> {
 /// `erp migrate`: apply pending migrations and exit (a deploy step; run it as the schema-owner role).
 pub async fn migrate_only(url: &str) -> anyhow::Result<()> {
     let pool = app_pool().connect(url).await?;
-    if !migrations_skipped() {
-        migrate_in_erp(&pool).await?;
-    }
+    migrate_in_erp(&pool).await?;
     pool.close().await;
     Ok(())
 }
 
-/// With MIGRATE_DATABASE_URL set, migrations run as that (owner) role and the app itself runs as the
-/// restricted DATABASE_URL role, which cannot alter tables or remove the audit-log triggers.
-pub async fn connect(url: &str, migrate_url: Option<&str>) -> anyhow::Result<Db> {
-    if let Some(m) = migrate_url {
-        let owner = app_pool().connect(m).await?;
-        if !migrations_skipped() {
-            migrate_in_erp(&owner).await?;
-        }
-        owner.close().await;
-    }
-
+/// Opens only the application connection pool. Database migrations are deliberately excluded
+/// from server startup: run the explicit `erp migrate` command once as a deployment step.
+pub async fn connect(url: &str, _migrate_url: Option<&str>) -> anyhow::Result<Db> {
     let pool = app_pool().connect(url).await?;
-    if migrate_url.is_none() && !migrations_skipped() {
-        migrate_in_erp(&pool).await?;
-    }
     Ok(pool)
 }

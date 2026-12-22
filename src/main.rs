@@ -40,14 +40,10 @@ async fn main() -> anyhow::Result<()> {
     }
     let default_url = "postgres://erp:erp@localhost/erp";
     let url = std::env::var("DATABASE_URL").unwrap_or_else(|_| default_url.into());
-    let migrate_url = std::env::var("MIGRATE_DATABASE_URL").ok();
     if url == default_url {
         eprintln!("warning: using the built-in development DATABASE_URL (erp:erp); set DATABASE_URL to a real, strong credential");
     }
-    if migrate_url.is_none() {
-        eprintln!("note: MIGRATE_DATABASE_URL is not set, so the app runs migrations with, and holds, schema-owner rights; see README \"Database roles\"");
-    }
-    let pool = db::connect(&url, migrate_url.as_deref()).await?;
+    let pool = db::connect(&url, None).await?;
     auth::init_dummy_hash();
     auth::bootstrap_admin(&pool).await?;
 
