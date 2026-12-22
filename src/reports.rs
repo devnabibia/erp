@@ -11,44 +11,102 @@ use axum::{
 use serde::Deserialize;
 use serde_json::{json, Value};
 
-pub async fn summary(State(db): State<Db>) -> Result<Json<Value>> {
-    let (sales_today, revenue_today): (i64, i64) = sqlx::query_as(&format!(
-        "SELECT COUNT(*), COALESCE(SUM(total_cents),0)::BIGINT FROM sales WHERE LEFT(created_at,10) = {TODAY}"))
-        .fetch_one(&db).await?;
-    let (sales_total, revenue_total): (i64, i64) =
-        sqlx::query_as("SELECT COUNT(*), COALESCE(SUM(total_cents),0)::BIGINT FROM sales")
-            .fetch_one(&db)
-            .await?;
-    let (inventory_value, low_stock): (i64, i64) = sqlx::query_as(
-        "SELECT COALESCE(SUM(on_hand*cost),0)::BIGINT, COALESCE(SUM((on_hand <= reorder)::int),0)::BIGINT FROM ( \
-           SELECT p.cost_cents AS cost, p.reorder_level AS reorder, COALESCE(SUM(m.qty),0)::BIGINT AS on_hand \
-           FROM products p LEFT JOIN stock_movements m ON m.product_id=p.id \
-           WHERE p.active GROUP BY p.id) t")
-        .fetch_one(&db).await?;
-    let (refunds_today, refunds_total): (i64, i64) = sqlx::query_as(&format!(
-        "SELECT COALESCE(SUM(CASE WHEN LEFT(created_at,10) = {TODAY} THEN refund_cents END),0)::BIGINT, \
-                COALESCE(SUM(refund_cents),0)::BIGINT FROM sale_returns"))
-        .fetch_one(&db).await?;
-    let open_pos: i64 =
-        sqlx::query_scalar("SELECT COUNT(*) FROM purchase_orders WHERE status='open'")
-            .fetch_one(&db)
-            .await?;
-    let top: Vec<(String, i64, i64)> = sqlx::query_as(
-        "SELECT p.name, SUM(sl.qty)::BIGINT, SUM(sl.qty*sl.unit_price_cents)::BIGINT FROM sale_lines sl \
-         JOIN products p ON p.id=sl.product_id GROUP BY p.id ORDER BY 2 DESC LIMIT 5")
-        .fetch_all(&db).await?;
-    Ok(Json(json!({
-        "sales_today": sales_today, "revenue_today_cents": revenue_today,
-        "refunds_today_cents": refunds_today, "refunds_total_cents": refunds_total,
-        "net_revenue_today_cents": revenue_today - refunds_today,
-        "net_revenue_total_cents": revenue_total - refunds_total,
-        "sales_total": sales_total, "revenue_total_cents": revenue_total,
-        "inventory_value_cents": inventory_value, "low_stock_items": low_stock,
-        "open_purchase_orders": open_pos,
-        "top_products": top.into_iter()
-            .map(|(name, units, revenue)| json!({"name": name, "units": units, "revenue_cents": revenue}))
-            .collect::<Vec<_>>(),
-    })))
+#[derive(Deserialize)]
+pub struct SummaryQ {
+    branch_id: Option<i64>,
+}
+
+/// Dashboard summary in one SQL statement: one database round trip instead of seven.
+/// Branches and the initial branch's low-stock rows are included so the dashboard
+/// can render without follow-up requests.
+pub async fn summary(
+    State(db): State<Db>,
+    Query(q): Query<SummaryQ>,
+) -> Result<Json<Value>> {
+    let summary: Value = sqlx::query_scalar(
+        r#"
+        SELECT jsonb_build_object(
+            'sales_today', (SELECT COUNT(*) FROM sales WHERE LEFT(created_at,10) = ${TODAY}),
+            'revenue_today_cents', (SELECT COALESCE(SUM(total_cents),0)::BIGINT FROM sales WHERE LEFT(created_at,10) = ${TODAY}),
+            'sales_total', (SELECT COUNT(*) FROM sales),
+            'revenue_total_cents', (SELECT COALESCE(SUM(total_cents),0)::BIGINT FROM sales),
+            'inventory_value_cents', (
+                SELECT COALESCE(SUM(on_hand * cost),0)::BIGINT FROM (
+                    SELECT p.cost_cents AS cost, COALESCE(SUM(m.qty),0)::BIGINT AS on_hand
+                    FROM products p LEFT JOIN stock_movements m ON m.product_id=p.id
+                    WHERE p.active GROUP BY p.id
+                ) inventory
+            ),
+            'low_stock_items', (
+                SELECT COALESCE(SUM((on_hand <= reorder)::int),0)::BIGINT FROM (
+                    SELECT p.reorder_level AS reorder, COALESCE(SUM(m.qty),0)::BIGINT AS on_hand
+                    FROM products p LEFT JOIN stock_movements m ON m.product_id=p.id
+                    WHERE p.active GROUP BY p.id
+                ) inventory
+            ),
+            'refunds_today_cents', (
+                SELECT COALESCE(SUM(refund_cents),0)::BIGINT FROM sale_returns
+                WHERE LEFT(created_at,10) = ${TODAY}
+            ),
+            'refunds_total_cents', (SELECT COALESCE(SUM(refund_cents),0)::BIGINT FROM sale_returns),
+            'open_purchase_orders', (SELECT COUNT(*) FROM purchase_orders WHERE status='open'),
+            'top_products', COALESCE((
+                SELECT jsonb_agg(jsonb_build_object(
+                    'name', name, 'units', units, 'revenue_cents', revenue_cents
+                ) ORDER BY units DESC)
+                FROM (
+                    SELECT p.name, SUM(sl.qty)::BIGINT AS units,
+                           SUM(sl.qty * sl.unit_price_cents)::BIGINT AS revenue_cents
+                    FROM sale_lines sl JOIN products p ON p.id=sl.product_id
+                    GROUP BY p.id ORDER BY 2 DESC LIMIT 5
+                ) top
+            ), '[]'::jsonb),
+            'branches', COALESCE((
+                SELECT jsonb_agg(jsonb_build_object(
+                    'id', id, 'code', code, 'name', name, 'address', address,
+                    'active', active, 'created_at', created_at
+                ) ORDER BY id)
+                FROM branches
+            ), '[]'::jsonb),
+            'selected_branch_id', (
+                SELECT id FROM branches
+                WHERE active AND ($1::BIGINT IS NULL OR id=$1)
+                ORDER BY id LIMIT 1
+            ),
+            'low_stock', COALESCE((
+                SELECT jsonb_agg(jsonb_build_object(
+                    'id', id, 'sku', sku, 'name', name,
+                    'reorder_level', reorder_level, 'on_hand', on_hand
+                ) ORDER BY on_hand, name)
+                FROM (
+                    SELECT p.id, p.sku, p.name, p.reorder_level,
+                           COALESCE(SUM(m.qty),0)::BIGINT AS on_hand
+                    FROM products p
+                    LEFT JOIN stock_movements m
+                      ON m.product_id=p.id
+                     AND m.branch_id=(
+                        SELECT id FROM branches
+                        WHERE active AND ($1::BIGINT IS NULL OR id=$1)
+                        ORDER BY id LIMIT 1
+                     )
+                    WHERE p.active
+                    GROUP BY p.id
+                    HAVING COALESCE(SUM(m.qty),0) <= p.reorder_level
+                ) low
+            ), '[]'::jsonb)
+        )
+        "#,
+    )
+    .bind(q.branch_id)
+    .fetch_one(&db)
+    .await?;
+
+    if let Some(id) = q.branch_id {
+        if summary["selected_branch_id"].as_i64() != Some(id) {
+            return Err(AppError::BadRequest("branch does not exist or is inactive".into()));
+        }
+    }
+    Ok(Json(summary))
 }
 
 // ---------------------------------------------------------------------------
