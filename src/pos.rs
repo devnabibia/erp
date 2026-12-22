@@ -132,8 +132,8 @@ pub async fn checkout(
                 "insufficient stock for {name}: {on_hand} available"
             )));
         }
-        sqlx::query("INSERT INTO sale_lines (sale_id, product_id, qty, unit_price_cents) VALUES ($1,$2,$3,$4)")
-            .bind(sale_id).bind(l.product_id).bind(l.qty).bind(price).execute(&mut *tx).await?;
+        sqlx::query("INSERT INTO sale_lines (sale_id, product_id, qty, unit_price_cents, unit_cost_cents) VALUES ($1,$2,$3,$4,$5)")
+            .bind(sale_id).bind(l.product_id).bind(l.qty).bind(price).bind(cost).execute(&mut *tx).await?;
         sqlx::query("INSERT INTO stock_movements (product_id, branch_id, qty, kind, ref_id) VALUES ($1,$2,$3, 'sale', $4)")
             .bind(l.product_id).bind(branch_id).bind(-l.qty).bind(sale_id).execute(&mut *tx).await?;
         let line_cost = cost.checked_mul(l.qty)
