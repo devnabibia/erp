@@ -244,8 +244,8 @@ async function branchesV(){
     <label>To branch<select id="btto">${branchOptions}</select></label>
     <label>Product<select id="btp"></select></label><label>Quantity<input id="btq" type="number" min="1" step="1" required></label>
     <label>Note (optional)<input id="btn"></label><button class="pri">Complete transfer</button></form></div>
-    <div class="card"><h3>Recent transfers</h3><table><tr><th>Transfer</th><th>From</th><th>To</th><th>Date (UTC)</th><th>Note</th></tr>
-    ${transfers.map(t=>`<tr><td>#${t.id}</td><td>${esc(t.from_branch)}</td><td>${esc(t.to_branch)}</td><td>${esc(t.created_at)}</td><td>${esc(t.note||'—')}</td></tr>`).join('')||'<tr><td colspan="5" class="mut">No transfers yet</td></tr>'}</table></div>`;
+    <div class="card"><h3>Recent transfers</h3><table><tr><th>Transfer</th><th>Product</th><th>Qty</th><th>From</th><th>To</th><th>Date (UTC)</th><th>Note</th></tr>
+    ${transfers.map(t=>`<tr><td>#${t.id}</td><td>${esc(t.product)} <span class="mut">${esc(t.sku)}</span></td><td>${t.qty}</td><td>${esc(t.from_branch)}</td><td>${esc(t.to_branch)}</td><td>${esc(t.created_at)}</td><td>${esc(t.note||'—')}</td></tr>`).join('')||'<tr><td colspan="7" class="mut">No transfers yet</td></tr>'}</table></div>`;
   const loadStock=async()=>{try{const rows=await api('/branches/'+$('#bs').value+'/stock');
     $('#branch-stock').innerHTML=`<table><tr><th>SKU</th><th>Product</th><th class="num">On hand</th><th class="num">Reorder at</th></tr>`+
       rows.map(x=>`<tr class="${x.on_hand<=x.reorder_level?'low':''}"><td>${esc(x.sku)}</td><td>${esc(x.name)}</td><td class="num">${x.on_hand}</td><td class="num">${x.reorder_level}</td></tr>`).join('')+'</table>';}catch(e){toast(e.message,1)}};
