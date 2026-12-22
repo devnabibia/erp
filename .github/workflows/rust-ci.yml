@@ -37,6 +37,24 @@ jobs:
     steps:
       - name: Check out source
         uses: actions/checkout@v4
+      - name: Verify SQLx migration versions are unique
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+          migrations = sorted(Path("migrations").glob("*.sql"))
+          versions = []
+          for path in migrations:
+              prefix = path.name.split("_", 1)[0]
+              if not prefix.isdigit():
+                  raise SystemExit(f"Invalid migration filename: {path.name}")
+              versions.append(int(prefix))
+          if len(versions) != len(set(versions)):
+              duplicates = sorted({v for v in versions if versions.count(v) > 1})
+              raise SystemExit(f"Duplicate SQLx migration versions: {duplicates}")
+          if versions != sorted(versions):
+              raise SystemExit("SQLx migrations are not in version order")
+          print(f"Validated {len(versions)} unique SQLx migration versions")
+          PY
       - name: Install Node.js for frontend syntax checks
         uses: actions/setup-node@v4
         with:
