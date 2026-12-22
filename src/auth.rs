@@ -229,8 +229,8 @@ pub async fn login(
         reject_login(&db, username, None, "unknown or inactive user", &ip).await;
         return Err(AppError::Unauthorized);
     };
-    let pw = l.password.clone();
-    let ok = tokio::task::spawn_blocking(move || verify(&phash, &pw))
+    let (pw, checked) = (l.password.clone(), phash.clone());
+    let ok = tokio::task::spawn_blocking(move || verify(&checked, &pw))
         .await
         .unwrap_or(false);
     if !ok {
@@ -241,6 +241,16 @@ pub async fn login(
     // Password is right. If the account uses 2FA, a code is needed too (the row is locked so a code cannot be used twice at once).
     let mut tx = db.begin().await?;
     let st = crate::mfa::lock_state(&mut tx, uid).await?;
+    // The row is now locked: refuse if the password was changed or the account disabled while we were verifying.
+    let unchanged: bool =
+        sqlx::query_scalar("SELECT active AND password_hash = $2 FROM users WHERE id = $1")
+            .bind(uid)
+            .bind(&phash)
+            .fetch_one(&mut *tx)
+            .await?;
+    if !unchanged {
+        return Err(AppError::Unauthorized);
+    }
     let mut second_factor = false;
     if st.enabled {
         let otp = l.otp.as_deref().map(str::trim).filter(|o| !o.is_empty());
@@ -333,6 +343,11 @@ pub async fn create_user(
 ) -> Result<Json<UserRow>> {
     if u.username.trim().is_empty() {
         return Err(AppError::BadRequest("username is required".into()));
+    }
+    if u.username.trim().chars().count() > 100 {
+        return Err(AppError::BadRequest(
+            "username must be 100 characters or fewer".into(),
+        ));
     }
     check_password(&u.password, &u.username)?;
     if Role::parse(&u.role).is_none() {
@@ -490,8 +505,14 @@ pub struct ChangePw {
 pub async fn change_password(
     State(db): State<Db>,
     Extension(u): Extension<AuthUser>,
+    ConnectInfo(peer): ConnectInfo<SocketAddr>,
+    headers: HeaderMap,
     Json(b): Json<ChangePw>,
 ) -> Result<Json<serde_json::Value>> {
+    let ip = crate::security::client_ip(&headers, peer);
+    if let Some(secs) = crate::security::blocked(&ip, &u.username) {
+        return Err(AppError::TooMany(secs));
+    }
     let phash: String = sqlx::query_scalar("SELECT password_hash FROM users WHERE id=$1")
         .bind(u.id)
         .fetch_one(&db)
@@ -501,6 +522,7 @@ pub async fn change_password(
         .await
         .unwrap_or(false);
     if !ok {
+        crate::security::record_failure(&ip, &u.username);
         if let Ok(mut c) = db.acquire().await {
             let _ = audit::log(
                 &mut c,
@@ -531,6 +553,11 @@ pub async fn reset_password(
     Path(id): Path<i64>,
     Json(b): Json<ResetPw>,
 ) -> Result<Json<serde_json::Value>> {
+    if id == me.id {
+        return Err(AppError::Conflict(
+            "change your own password on the Account tab".into(),
+        ));
+    }
     if set_password(&db, id, &b.password, &me, "user.password_reset").await? == 0 {
         return Err(AppError::NotFound("user not found".into()));
     }
@@ -569,6 +596,7 @@ pub async fn recover_admin_password(
         == 0
         && configured.len() >= 32;
     if !matches {
+        failed_login(&db, "admin-recovery", None, "bad recovery token", &ip).await;
         crate::security::record_failure(&ip, "admin-recovery");
         return Err(AppError::Unauthorized);
     }

@@ -9,12 +9,14 @@ use crate::{
     totp,
 };
 use axum::{
-    extract::{Path, State},
+    extract::{ConnectInfo, Path, State},
+    http::HeaderMap,
     Extension, Json,
 };
 use serde::Deserialize;
 use serde_json::{json, Value};
 use sqlx::PgConnection;
+use std::net::SocketAddr;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 pub fn required_for(role: &str) -> bool {
@@ -183,8 +185,14 @@ pub struct DisableReq {
 pub async fn disable(
     State(db): State<Db>,
     Extension(me): Extension<AuthUser>,
+    ConnectInfo(peer): ConnectInfo<SocketAddr>,
+    headers: HeaderMap,
     Json(b): Json<DisableReq>,
 ) -> Result<Json<Value>> {
+    let ip = crate::security::client_ip(&headers, peer);
+    if let Some(secs) = crate::security::blocked(&ip, &me.username) {
+        return Err(AppError::TooMany(secs));
+    }
     let phash: String = sqlx::query_scalar("SELECT password_hash FROM users WHERE id=$1")
         .bind(me.id)
         .fetch_one(&db)
@@ -203,6 +211,7 @@ pub async fn disable(
     let code_ok = pw_ok && consume_otp(&mut tx, me.id, &st, &b.code).await?;
     if !code_ok {
         tx.rollback().await?;
+        crate::security::record_failure(&ip, &me.username);
         if let Ok(mut c) = db.acquire().await {
             let _ = audit::log(
                 &mut c,
@@ -245,6 +254,11 @@ pub async fn admin_reset(
     Extension(me): Extension<AuthUser>,
     Path(id): Path<i64>,
 ) -> Result<Json<Value>> {
+    if id == me.id {
+        return Err(AppError::Conflict(
+            "turn off your own two-factor on the Account tab".into(),
+        ));
+    }
     let mut tx = db.begin().await?;
     let n = sqlx::query(
         "UPDATE users SET totp_enabled=FALSE, totp_secret=NULL, totp_last_step=0 WHERE id=$1",
