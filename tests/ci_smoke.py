@@ -154,11 +154,22 @@ for description, amount in expected.items():
     if not entry or entry.get("debit_cents") != amount or entry.get("credit_cents") != amount:
         raise SystemExit(f"missing or unbalanced operational journal {description!r}: {entry!r}")
 
-# One returned unit is restored; one remains sold, so three units remain in stock.
+# A negative adjustment must book shrinkage expense and reduce inventory value.
+shrinkage = request("/inventory/adjust", "POST", {
+    "product_id": product_id, "qty": -1, "branch_id": 1, "note": "CI damaged unit",
+}, token=token)
+entries = request("/journal-entries?limit=500", token=token)
+shrinkage_entry = next((item for item in entries
+                        if item.get("description", "").startswith("Stock adjustment #")
+                        and item.get("debit_cents") == 1000), None)
+if not shrinkage_entry or shrinkage_entry.get("credit_cents") != 1000:
+    raise SystemExit(f"negative stock adjustment was not journal-posted: {shrinkage_entry!r}")
+
+# One returned unit was restored, then one damaged unit was written off.
 stock = request("/branches/1/stock", token=token)
 stock_row = next((item for item in stock if item.get("product_id") == product_id), None)
-if not stock_row or stock_row.get("on_hand") != 4:
-    raise SystemExit(f"stock quantity after sale and return is incorrect: {stock_row!r}")
+if not stock_row or stock_row.get("on_hand") != 3:
+    raise SystemExit(f"stock quantity after sale, return and write-off is incorrect: {stock_row!r}")
 
 trial = request("/reports/trial-balance", token=token)
 if sum(x["debits_cents"] for x in trial) != sum(x["credits_cents"] for x in trial):
