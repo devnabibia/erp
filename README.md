@@ -2,7 +2,9 @@
 
 **Putting this on the internet? Read [GOING-LIVE.md](GOING-LIVE.md) first**: HTTPS proxy, database roles, backups, and what is and isn't protected.
 
-Rust ERP backend: **inventory, purchasing, POS, returns, reports** with a built-in web UI. Axum + SQLx + PostgreSQL.
+Nabibia ERP is a shop-management system built with Rust, Axum, SQLx and PostgreSQL. It includes point of sale, branch-aware stock, purchasing, returns, staff shifts, cash tills, expenses, customer invoices, supplier bills, audit history and management reports.
+
+**Deployment model:** one business per database/installation. Do not put unrelated shops into the same live database until tenant isolation is implemented. For separate customers, provision separate databases and app deployments.
 
     docker compose up -d                       # local Postgres (or use your own)
     ADMIN_PASSWORD='choose-one' cargo run      # http://0.0.0.0:3000
@@ -11,28 +13,32 @@ Rust ERP backend: **inventory, purchasing, POS, returns, reports** with a built-
 
 Configure with `DATABASE_URL` and `BIND` (above). `DB_MAX_CONNECTIONS` (default 1) sets the database pool size. Default `DATABASE_URL` is `postgres://erp:erp@localhost/erp`. Tables are created on startup. Use a recent Rust toolchain (built and tested with 1.97).
 
-Open http://localhost:3000 for the web UI (embedded in the binary from `web/index.html`, no build step):
-POS counter, transaction history and printable receipts, cashier shifts with cash reconciliation, stock, dashboard,
-purchasing and returns. Cashiers can review their own transactions and shifts; managers can review shop-wide activity.
-Tabs shown depend on your role.
+Open http://localhost:3000 for the web UI (embedded in the binary from `web/index.html`, no separate frontend build step). The interface includes Overview, POS, Transactions, Stock, Branches, Purchasing, Returns, Till, Shifts, Expenses, Invoices, Supplier Bills, Contacts, Reports, Users, Audit and Account. Tabs and actions depend on the signed-in role.
+
+Cashiers can sell, manage their own shifts and tills, and review their own receipts. Managers can manage catalogue, purchasing, stock, branches, expenses, invoices, supplier bills and reports. Admins can manage users, MFA resets and audit history.
 
 Money is integer cents everywhere. Stock is an append-only ledger (`stock_movements`);
 on-hand = SUM(qty). Purchases, sales and adjustments all write to it, inside transactions.
 
 | Module | Endpoints |
 |---|---|
-| Master data | `PATCH /customers/:id`, `PATCH /suppliers/:id` (manager; `""` clears email/phone), `GET /customers/:id/sales` (manager), `POST/GET /products`, `GET /products/:id`, `PATCH /products/:id` (manager), `GET /products/by-barcode/:code`, `POST/GET /suppliers`, `POST/GET /customers` |
-| Inventory | `GET /inventory`, `GET /inventory/low-stock`, `POST /inventory/adjust` |
-| Purchasing | `POST/GET /purchase-orders`, `GET /purchase-orders/:id`, `POST /purchase-orders/:id/receive` |
-| POS | `POST /sales` (checkout), `GET /sales`, `GET /sales/:id` (receipt) |
-| Returns (manager) | `POST /sales/:id/returns` (restocks + refund), `GET /sales/:id/returns` |
+| Master data | `POST/GET /products`, `GET /products/:id`, `PATCH /products/:id` (manager), `GET /products/by-barcode/:code`, `POST/GET /customers`, `PATCH /customers/:id`, `GET /customers/:id/sales` (manager), `POST/GET /suppliers`, `PATCH /suppliers/:id` (manager) |
+| POS | `POST /sales` (checkout; optional `branch_id`), `GET /sales` (manager), `GET /sales/mine`, `GET /sales/:id` (receipt), `GET /transactions` |
+| Inventory | `GET /inventory` (combined total), `GET /inventory/low-stock?branch_id=`, `GET /inventory/movements` (manager), `POST /inventory/adjust` (manager; optional `branch_id`) |
+| Branches | `GET/POST /branches`, `GET /branches/:id/stock`, `GET/POST /stock-transfers` (manager for create/transfer). Transfers write paired ledger entries atomically. |
+| Purchasing | `POST/GET /purchase-orders`, `GET /purchase-orders/:id`, `POST /purchase-orders/:id/receive` (optional `branch_id`) |
+| Returns (manager) | `POST/GET /sales/:id/returns`; returned stock goes back to the original sale branch |
+| Shifts | Staff: `GET /shifts/current`, `GET /shifts/mine`, `POST /shifts/start`, `POST /shifts/end`; managers: `GET /shifts`, `GET /shifts/:id` |
 | Till | `POST /till/open`, `GET /till/current`, `POST /till/movements`, `POST /till/close`, `GET /till/mine`; managers: `GET /till/sessions`, `GET /till/sessions/:id`, `POST /till/sessions/:id/force-close` |
-| Audit (admin) | `GET /audit?from=&to=&action=&entity=&username=&before=&limit=` (newest first, page with `next_before`) |
-| Reports (manager) | `GET /reports/summary`, `GET /reports/range?from=&to=`, `GET /reports/export/sales.csv?from=&to=`, `GET /reports/export/inventory.csv` |
+| Expenses | `POST/GET /expenses`, `GET /expenses/summary` (manager) |
+| Customer invoices | `POST/GET /invoices`, `GET /invoices/:id`, `POST /invoices/:id/payments` (manager) |
+| Supplier bills | `POST/GET /supplier-bills`, `GET /supplier-bills/:id`, `POST /supplier-bills/:id/payments` (manager) |
+| Audit (admin) | `GET /audit?from=&to=&action=&entity=&username=&before=&limit=` (newest first; paged with `next_before`) |
+| Reports (manager) | `GET /reports/summary`, `GET /reports/range?from=&to=&branch_id=`, `GET /reports/export/sales.csv?from=&to=&branch_id=`, `GET /reports/export/inventory.csv?branch_id=` |
 
 ## Auth and roles
 
-First run creates user `admin` (password from `ADMIN_PASSWORD`, or random and printed once).
+First run creates user `admin` (password from `ADMIN_PASSWORD`, or random and printed once if the variable is not set). Set a strong `ADMIN_PASSWORD` before the first production start; never commit it.
 `POST /login` returns a bearer token (12h); send `Authorization: Bearer <token>`.
 Tokens are stored hashed, passwords with Argon2, and each sale records the cashier (`user_id`).
 
@@ -83,11 +89,24 @@ too busy to close within 5 seconds it asks you to retry). By default selling wit
 of the person giving it, usually the manager. A manager can force-close someone else's open till (count + written reason; the cashier's name stays on the session and
 "closed by" records the manager).
 
+## Branches
+
+The Branches tab lets managers create locations, inspect branch-level stock and transfer products between branches.
+Transfers are atomic: the source deduction and destination addition are written together. Existing inventory is assigned
+to Main Branch by the migration. POS checkout, purchase receiving, manual adjustments and returns are branch-aware.
+The Stock screen and dashboard show branch-specific stock and low-stock alerts; the dashboard's sales and financial
+headline figures remain consolidated across branches.
+
+## Shifts, expenses and payables
+
+Staff can clock in and out with notes. Managers can review shifts, record operating expenses, create customer invoices
+from sales, record invoice payments, and track supplier bills and payments against purchase orders.
+
 ## Reports
 
-The Reports tab (manager and up) has a date range (quick buttons for today / 7 / 30 days / this month), headline
-figures, a net-revenue-by-day chart, breakdowns by payment method, cashier and product, and CSV downloads of sales
-and of current inventory. Days are UTC calendar days; sales count on the day sold and refunds on the day given, so a
+The Reports tab (manager and up) has a date range (quick buttons for today / 7 / 30 days / this month), an optional
+branch filter, headline figures, a net-revenue-by-day chart, breakdowns by payment method, cashier and product, and
+CSV downloads of sales and current inventory. Days are UTC calendar days; sales count on the day sold and refunds on the day given, so a
 refund can make a day negative. Product revenue is before discounts. CSVs open cleanly in Excel (UTF-8 BOM), and text
 cells starting with `=`, `+`, `-` or `@` are prefixed with `'` so a customer named `=cmd...` cannot run as a formula.
 
@@ -128,4 +147,5 @@ Tested: 60 parallel checkouts against 46 in stock -> exactly 46 succeed.
 
 A SQLite version (zero setup, single file) is kept in `erp-rs-sqlite.zip`.
 
-Next modules to add: user management screen, migrations, multi-warehouse, accounting (GL/invoices), tax, reporting UI.
+Next major work: tenant isolation and per-business provisioning, tax handling, a general ledger/accounting module,
+automated backups and restore drills, and optional offline-capable POS workflows.
