@@ -219,9 +219,17 @@ async function pos(){
     '<button class="pri" id="chg" type="button">Complete sale</button><div id="rcpt"></div>'+
     '<div class="pos-held"><div class="pos-cart-head"><h3>Parked sales</h3><span class="mut" id="held-count">0</span></div><div id="held-list"></div></div></section></div>';
   $('#pos-branch').onchange=async()=>{
-    activeBranch=+$('#pos-branch').value;
-    try{const rows=await api('/branches/'+activeBranch+'/stock');stock=Object.fromEntries(rows.map(i=>[i.product_id,i.on_hand]));cart=[];drawGrid();drawCart()}
-    catch(e){toast(e.message,1)}
+    const select=$('#pos-branch'),nextBranch=+select.value,previousBranch=activeBranch;
+    if(checkoutBusy){select.value=String(previousBranch);return toast('Wait for the current sale to finish',1)}
+    if(cart.length&&!confirm('Changing branches will discard the current sale. Park it first if you want to keep it. Continue?')){select.value=String(previousBranch);return}
+    select.disabled=true;
+    try{
+      const rows=await api('/branches/'+nextBranch+'/stock');
+      activeBranch=nextBranch;stock=Object.fromEntries(rows.map(i=>[i.product_id,i.on_hand]));
+      if(cart.length){cart=[];$('#disc').value='0';$('#cash-received').value='';}
+      drawGrid();drawCart();
+    }catch(e){select.value=String(previousBranch);toast(e.message,1)}
+    finally{if($('#pos-branch'))select.disabled=false}
   };
   $('#q').oninput=drawGrid;
   $('#q').onkeydown=e=>{
@@ -307,11 +315,16 @@ function drawHeldCarts(){
       '<button class="sm" type="button" data-resume="'+held.id+'">Resume</button></div>';
   }).join('')||'<p class="mut">No parked sales.</p>';
   document.querySelectorAll('[data-resume]').forEach(b=>b.onclick=async()=>{
+    if(checkoutBusy)return toast('Wait for the current sale to finish',1);
     if(cart.length&&!confirm('Replace the current sale with this parked sale? Park the current sale first to keep it.'))return;
     const held=heldCarts.find(x=>x.id===+b.dataset.resume);if(!held)return;
-    activeBranch=held.branch_id;const branch=$('#pos-branch');if(branch)branch.value=String(activeBranch);
-    try{const inventory=await api('/branches/'+activeBranch+'/stock');stock=Object.fromEntries(inventory.map(i=>[i.product_id,i.on_hand]));}
-    catch(e){toast(e.message,1);return}
+    const branch=$('#pos-branch'),previousBranch=activeBranch;
+    if(branch)branch.disabled=true;
+    let inventory;
+    try{inventory=await api('/branches/'+held.branch_id+'/stock');}
+    catch(e){if(branch){branch.value=String(previousBranch);branch.disabled=false}toast(e.message,1);return}
+    activeBranch=held.branch_id;if(branch){branch.value=String(activeBranch);branch.disabled=false}
+    stock=Object.fromEntries(inventory.map(i=>[i.product_id,i.on_hand]));
     const rows=held.lines.filter(line=>prods.some(p=>p.id===line.id)).map(line=>({id:line.id,qty:Math.min(line.qty,stock[line.id]||0)})).filter(line=>line.qty>0);
     cart=rows;$('#cust').value=held.customer_id||'';$('#disc').value=held.discount||'0';$('#pay').value=held.payment||'cash';
     $('#cash-box').hidden=$('#pay').value!=='cash';$('#cash-received').value='';
@@ -325,7 +338,7 @@ async function charge(){
   const totals=cartTotals();
   if(totals.discount<0||totals.discount>totals.subtotal)return toast('Discount must not exceed the sale subtotal',1);
   if($('#pay').value==='cash'&&cents($('#cash-received').value||0)<totals.total)return toast('Cash received is less than the total due',1);
-  const button=$('#chg');checkoutBusy=true;button.disabled=true;button.textContent='Processing sale...';
+  const button=$('#chg'),branchSelect=$('#pos-branch');checkoutBusy=true;button.disabled=true;button.textContent='Processing sale...';if(branchSelect)branchSelect.disabled=true;
   try{
     const receipt=await api('/sales',{method:'POST',body:{
       customer_id:$('#cust').value?+$('#cust').value:null,
@@ -348,7 +361,7 @@ async function charge(){
     $('#prt').onclick=()=>window.print();toast('Sale recorded successfully');
     api('/branches/'+activeBranch+'/stock').then(rows=>{stock=Object.fromEntries(rows.map(i=>[i.product_id,i.on_hand]));drawGrid()}).catch(e=>toast('Sale completed, but stock refresh failed: '+e.message,1));
   }catch(e){toast(e.message,1)}
-  finally{checkoutBusy=false;if($('#chg')){ $('#chg').disabled=false;$('#chg').textContent='Complete sale';}}
+  finally{checkoutBusy=false;if($('#chg')){ $('#chg').disabled=false;$('#chg').textContent='Complete sale';}if($('#pos-branch'))$('#pos-branch').disabled=false;}
 }
 
 /* ---------- Stock ---------- */
