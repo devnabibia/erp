@@ -46,7 +46,7 @@ tr.low td{background:var(--lowbg)}
 .rcpt{border:1px dashed var(--line);border-radius:10px;padding:10px;margin-top:10px;font-size:14px}
 #toasts{position:fixed;bottom:16px;left:50%;transform:translateX(-50%);display:flex;flex-direction:column;gap:6px;z-index:9}
 .toast{background:var(--ok);color:#fff;padding:9px 16px;border-radius:10px}.toast.bad{background:var(--bad)}
-.login{max-width:360px;margin:12vh auto}.brand-footer{padding:18px 12px 24px;text-align:center;color:var(--mut);font-size:12px;letter-spacing:.25px}.brand-footer b{color:var(--acc);font-weight:700}
+.login-layout{min-height:100vh;max-width:1080px;margin:0 auto;padding:56px 28px;display:grid;grid-template-columns:minmax(0,1.1fr) minmax(300px,.8fr);gap:64px;align-items:center}.login-hero{padding:24px 0}.login-hero h1{font-size:clamp(42px,6vw,68px);line-height:1.04;letter-spacing:-2.5px;margin:0 0 22px;color:var(--ink);font-weight:800}.login-hero h1 span{display:block;color:var(--acc)}.login-hero p{max-width:470px;margin:0;color:var(--mut);font-size:18px;line-height:1.65}.login{width:100%;max-width:390px;margin:0 auto;padding:24px}.login h3{font-size:19px;margin-bottom:18px}.brand-footer{padding:18px 12px 24px;text-align:center;color:var(--mut);font-size:12px;letter-spacing:.25px}.brand-footer b{color:var(--acc);font-weight:700}@media(max-width:720px){.login-layout{min-height:100vh;padding:34px 18px;grid-template-columns:1fr;gap:22px;align-content:center}.login-hero{padding:0}.login-hero h1{font-size:clamp(38px,11vw,54px);letter-spacing:-1.8px;margin-bottom:12px}.login-hero p{font-size:16px}.login{max-width:440px}}
 .bar{flex:1;background:var(--line);border-radius:6px;height:10px;min-width:60px}.bar i{display:block;height:100%;background:var(--acc);border-radius:6px}.bar i.neg{background:var(--bad)}
 .short{color:var(--bad)}.over{color:var(--acc)}.bal{color:var(--ok)}
 .qk{display:flex;gap:6px;flex-wrap:wrap;margin-top:6px}.dt{width:92px;color:var(--mut);font-size:13px}
@@ -82,7 +82,7 @@ async function loginRequest(body){
 function signOut(){token=role=user=null;sessionStorage.clear();cart=[];loginView()}
 
 function loginView(){
-  $('#app').innerHTML=`<div class="card login"><h3>Sign in</h3><form id="lf">
+  $('#app').innerHTML=`<div class="login-layout"><section class="login-hero" aria-label="Nabibia ERP introduction"><h1>Know your stock.<span>Grow your business.</span></h1><p>One clear workspace for products, branches, stock movement and sales performance.</p></section><div class="card login"><h3>Sign in</h3><form id="lf">
   <label>Username<input id="lu" autocomplete="username" required></label>
   <label>Password<input id="lp" type="password" autocomplete="current-password" required></label>
   <button class="pri">Sign in</button></form>
@@ -92,7 +92,7 @@ function loginView(){
     <label>New admin password<input id="arp" type="password" minlength="10" autocomplete="new-password" required></label>
     <button class="pri">Reset admin password</button>
   </form>
-  <p class="brand-footer">developed by <b>Nabibia Systems</b></p></div>`;
+  <p class="brand-footer">developed by <b>Nabibia Systems</b></p></div></div>`;
   $('#ar').onclick=()=>{$('#arf').hidden=!$('#arf').hidden};
   $('#arf').onsubmit=async e=>{
     e.preventDefault();
