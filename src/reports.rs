@@ -25,24 +25,24 @@ pub async fn summary(
 ) -> Result<Json<Value>> {
     let summary: Value = sqlx::query_scalar(
         r#"
+        WITH stock_totals AS MATERIALIZED (
+            SELECT p.id, p.cost_cents, p.reorder_level,
+                   COALESCE(SUM(m.qty),0)::BIGINT AS on_hand
+            FROM products p
+            LEFT JOIN stock_movements m ON m.product_id=p.id
+            WHERE p.active
+            GROUP BY p.id
+        )
         SELECT jsonb_build_object(
             'sales_today', (SELECT COUNT(*) FROM sales WHERE LEFT(created_at,10) = to_char(now() AT TIME ZONE 'UTC', 'YYYY-MM-DD')),
             'revenue_today_cents', (SELECT COALESCE(SUM(total_cents),0)::BIGINT FROM sales WHERE LEFT(created_at,10) = to_char(now() AT TIME ZONE 'UTC', 'YYYY-MM-DD')),
             'sales_total', (SELECT COUNT(*) FROM sales),
             'revenue_total_cents', (SELECT COALESCE(SUM(total_cents),0)::BIGINT FROM sales),
             'inventory_value_cents', (
-                SELECT COALESCE(SUM(on_hand * cost),0)::BIGINT FROM (
-                    SELECT p.cost_cents AS cost, COALESCE(SUM(m.qty),0)::BIGINT AS on_hand
-                    FROM products p LEFT JOIN stock_movements m ON m.product_id=p.id
-                    WHERE p.active GROUP BY p.id
-                ) inventory
+                SELECT COALESCE(SUM(on_hand * cost_cents),0)::BIGINT FROM stock_totals
             ),
             'low_stock_items', (
-                SELECT COALESCE(SUM((on_hand <= reorder)::int),0)::BIGINT FROM (
-                    SELECT p.reorder_level AS reorder, COALESCE(SUM(m.qty),0)::BIGINT AS on_hand
-                    FROM products p LEFT JOIN stock_movements m ON m.product_id=p.id
-                    WHERE p.active GROUP BY p.id
-                ) inventory
+                SELECT COALESCE(SUM((on_hand <= reorder_level)::int),0)::BIGINT FROM stock_totals
             ),
             'refunds_today_cents', (
                 SELECT COALESCE(SUM(refund_cents),0)::BIGINT FROM sale_returns
