@@ -331,3 +331,134 @@ pub async fn trial_balance(State(db): State<Db>) -> Result<Json<Vec<serde_json::
     }).collect();
     Ok(Json(result))
 }
+
+
+#[derive(Deserialize)]
+pub struct BalanceSheetQuery {
+    as_of: Option<String>,
+}
+
+#[derive(Deserialize)]
+pub struct IncomeStatementQuery {
+    from: Option<String>,
+    to: Option<String>,
+}
+
+fn statement_date(value: Option<String>, fallback: String) -> Result<String> {
+    let value = value.filter(|s| !s.trim().is_empty()).unwrap_or(fallback);
+    if !crate::reports::valid_date(&value) {
+        return Err(AppError::BadRequest("dates must be real calendar dates like 2026-12-31".into()));
+    }
+    Ok(value)
+}
+
+/// Balance sheet at a date. Current earnings are shown separately in equity;
+/// this is a management report, not a period-close or statutory statement.
+pub async fn balance_sheet(
+    State(db): State<Db>,
+    Query(q): Query<BalanceSheetQuery>,
+) -> Result<Json<serde_json::Value>> {
+    let today: String = sqlx::query_scalar(
+        "SELECT to_char((now() AT TIME ZONE 'UTC')::date,'YYYY-MM-DD')",
+    ).fetch_one(&db).await?;
+    let as_of = statement_date(q.as_of, today)?;
+    let rows: Vec<(i64,String,String,String,i64,i64)> = sqlx::query_as(
+        "SELECT a.id,a.code,a.name,a.account_type,
+                COALESCE(SUM(l.debit_cents),0)::BIGINT,
+                COALESCE(SUM(l.credit_cents),0)::BIGINT
+         FROM gl_accounts a
+         LEFT JOIN journal_lines l ON l.account_id=a.id
+         LEFT JOIN journal_entries j ON j.id=l.journal_entry_id
+              AND j.status='posted' AND j.entry_date <= $1::date
+         GROUP BY a.id ORDER BY a.code",
+    ).bind(&as_of).fetch_all(&db).await?;
+
+    let mut assets = Vec::new();
+    let mut liabilities = Vec::new();
+    let mut equity = Vec::new();
+    let mut income_cents = 0_i64;
+    let mut expenses_cents = 0_i64;
+    let mut assets_cents = 0_i64;
+    let mut liabilities_cents = 0_i64;
+    let mut equity_cents = 0_i64;
+    for (id,code,name,kind,debits,credits) in rows {
+        let balance = match kind.as_str() {
+            "asset" | "expense" => debits - credits,
+            _ => credits - debits,
+        };
+        let item = json!({"account_id":id,"code":code,"name":name,"balance_cents":balance});
+        match kind.as_str() {
+            "asset" => { assets_cents += balance; assets.push(item); }
+            "liability" => { liabilities_cents += balance; liabilities.push(item); }
+            "equity" => { equity_cents += balance; equity.push(item); }
+            "income" => { income_cents += balance; }
+            "expense" => { expenses_cents += balance; }
+            _ => {}
+        }
+    }
+    let current_earnings = income_cents - expenses_cents;
+    let total_equity = equity_cents + current_earnings;
+    Ok(Json(json!({
+        "as_of":as_of,
+        "assets":assets,
+        "liabilities":liabilities,
+        "equity":equity,
+        "current_earnings_cents":current_earnings,
+        "totals":{
+            "assets_cents":assets_cents,
+            "liabilities_cents":liabilities_cents,
+            "equity_cents":equity_cents,
+            "current_earnings_cents":current_earnings,
+            "total_equity_cents":total_equity,
+            "liabilities_and_equity_cents":liabilities_cents + total_equity,
+            "difference_cents":assets_cents - liabilities_cents - total_equity
+        }
+    })))
+}
+
+/// Income statement over an inclusive UTC date range.
+pub async fn income_statement(
+    State(db): State<Db>,
+    Query(q): Query<IncomeStatementQuery>,
+) -> Result<Json<serde_json::Value>> {
+    let (default_from,default_to):(String,String) = sqlx::query_as(
+        "SELECT to_char(date_trunc('month',now() AT TIME ZONE 'UTC')::date,'YYYY-MM-DD'),
+                to_char((now() AT TIME ZONE 'UTC')::date,'YYYY-MM-DD')",
+    ).fetch_one(&db).await?;
+    let from = statement_date(q.from,default_from)?;
+    let to = statement_date(q.to,default_to)?;
+    if from > to {
+        return Err(AppError::BadRequest("'from' must not be after 'to'".into()));
+    }
+    let rows: Vec<(i64,String,String,String,i64,i64)> = sqlx::query_as(
+        "SELECT a.id,a.code,a.name,a.account_type,
+                COALESCE(SUM(l.debit_cents),0)::BIGINT,
+                COALESCE(SUM(l.credit_cents),0)::BIGINT
+         FROM gl_accounts a
+         LEFT JOIN journal_lines l ON l.account_id=a.id
+         LEFT JOIN journal_entries j ON j.id=l.journal_entry_id
+              AND j.status='posted' AND j.entry_date >= $1::date AND j.entry_date < ($2::date + 1)
+         WHERE a.account_type IN ('income','expense')
+         GROUP BY a.id ORDER BY a.account_type,a.code",
+    ).bind(&from).bind(&to).fetch_all(&db).await?;
+    let mut income = Vec::new();
+    let mut expenses = Vec::new();
+    let mut revenue_cents = 0_i64;
+    let mut expenses_cents = 0_i64;
+    for (id,code,name,kind,debits,credits) in rows {
+        let balance = if kind == "income" { credits - debits } else { debits - credits };
+        let item = json!({"account_id":id,"code":code,"name":name,"amount_cents":balance});
+        if kind == "income" {
+            revenue_cents += balance;
+            income.push(item);
+        } else {
+            expenses_cents += balance;
+            expenses.push(item);
+        }
+    }
+    Ok(Json(json!({
+        "from":from,"to":to,"income":income,"expenses":expenses,
+        "totals":{"revenue_cents":revenue_cents,"expenses_cents":expenses_cents,
+                  "net_profit_cents":revenue_cents-expenses_cents}
+    })))
+}
