@@ -139,7 +139,7 @@ async function loginRequest(body){
 function signOut(){token=role=user=null;sessionStorage.clear();cart=[];loginView()}
 
 function loginView(){
-  $('#app').innerHTML=`<div class="login-layout"><section class="login-hero" aria-label="Nabibia Nexus introduction"><div class="brand-lockup login-brand"><span class="brand-mark" aria-hidden="true">N</span><span class="brand-name"><strong>NABIBIA NEXUS</strong></span></div><div class="eyebrow">BUSINESS MANAGEMENT, CONNECTED</div><h1>Know your stock.<span>Grow your business.</span></h1><p>One clear workspace for products, branches, stock movement and sales performance.</p></section><div class="card login"><h3>Sign in</h3><form id="lf">
+  $('#app').innerHTML=`<div class="login-layout"><section class="login-hero" aria-label="Nabibia Nexus introduction"><div class="brand-lockup login-brand"><span class="brand-mark" aria-hidden="true">N</span><span class="brand-name"><strong>NABIBIA NEXUS</strong></span></div><div class="eyebrow">The central system powering a business</div><h1>Know your stock.<span>Grow your business.</span></h1><p>One clear workspace for products, branches, stock movement and sales performance.</p></section><div class="card login"><h3>Sign in</h3><form id="lf">
   <label>Username<input id="lu" autocomplete="username" required></label>
   <label>Password<input id="lp" type="password" autocomplete="current-password" required></label>
   <button class="pri">Sign in</button></form>
