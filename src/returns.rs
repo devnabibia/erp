@@ -116,7 +116,9 @@ pub async fn create(
             )));
         }
         let refund = if subtotal > 0 {
-            price * l.qty * total / subtotal
+            price.checked_mul(l.qty).and_then(|amount| amount.checked_mul(total))
+                .map(|amount| amount / subtotal)
+                .ok_or_else(|| AppError::BadRequest("refund amount exceeds the supported limit".into()))?
         } else {
             0
         };
@@ -124,7 +126,8 @@ pub async fn create(
             .bind(ret_id).bind(l.product_id).bind(l.qty).bind(refund).execute(&mut *tx).await?;
         sqlx::query("INSERT INTO stock_movements (product_id, branch_id, qty, kind, ref_id) VALUES ($1,$2,$3, 'return', $4)")
             .bind(l.product_id).bind(branch_id).bind(l.qty).bind(ret_id).execute(&mut *tx).await?;
-        refund_total += refund;
+        refund_total = refund_total.checked_add(refund)
+            .ok_or_else(|| AppError::BadRequest("total refund exceeds the supported limit".into()))?;
     }
     sqlx::query("UPDATE sale_returns SET refund_cents=$1 WHERE id=$2")
         .bind(refund_total)

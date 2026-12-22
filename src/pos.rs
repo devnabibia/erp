@@ -132,7 +132,10 @@ pub async fn checkout(
             .bind(sale_id).bind(l.product_id).bind(l.qty).bind(price).execute(&mut *tx).await?;
         sqlx::query("INSERT INTO stock_movements (product_id, branch_id, qty, kind, ref_id) VALUES ($1,$2,$3, 'sale', $4)")
             .bind(l.product_id).bind(branch_id).bind(-l.qty).bind(sale_id).execute(&mut *tx).await?;
-        subtotal += price * l.qty;
+        let line_total = price.checked_mul(l.qty)
+            .and_then(|amount| subtotal.checked_add(amount))
+            .ok_or_else(|| AppError::BadRequest("sale amount exceeds the supported limit".into()))?;
+        subtotal = line_total;
     }
     if req.discount_cents > subtotal {
         return Err(AppError::BadRequest("discount exceeds subtotal".into()));
