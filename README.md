@@ -7,11 +7,12 @@ Nabibia ERP is a shop-management system built with Rust, Axum, SQLx and PostgreS
 **Deployment model:** one business per database/installation. Do not put unrelated shops into the same live database until tenant isolation is implemented. For separate customers, provision separate databases and app deployments.
 
     docker compose up -d                       # local Postgres (or use your own)
+    DATABASE_URL=postgres://owner:pass@localhost/erp cargo run -- migrate
     ADMIN_PASSWORD='choose-one' cargo run      # http://0.0.0.0:3000
 
-    DATABASE_URL=postgres://user:pass@host/db BIND=127.0.0.1:8080 cargo run
+    APP_DATABASE_URL=postgres://erp_app:pass@host/db BIND=127.0.0.1:8080 cargo run
 
-Configure with `DATABASE_URL` and `BIND` (above). `DB_MAX_CONNECTIONS` (default 1) sets the database pool size. Default `DATABASE_URL` is `postgres://erp:erp@localhost/erp`. Tables are created on startup. Use a recent Rust toolchain (built and tested with 1.97).
+Configure `APP_DATABASE_URL` for the restricted runtime role, `DATABASE_URL` (or `MIGRATE_DATABASE_URL`) for the schema-owner migration command, and `BIND` for the listen address. `DB_MAX_CONNECTIONS` (default 1) sets the database pool size. For local development, the app falls back to `DATABASE_URL` if `APP_DATABASE_URL` is not set. Migrations are explicit: run `erp migrate` as the schema owner before starting a release; the server does not migrate on startup. Use a recent Rust toolchain (built and tested with 1.97).
 
 Open http://localhost:3000 for the web UI (embedded in the binary from `web/index.html`, no separate frontend build step). The interface includes Overview, POS, Transactions, Stock, Branches, Purchasing, Returns, Till, Shifts, Expenses, Invoices, Supplier Bills, Contacts, Reports, Users, Audit and Account. Tabs and actions depend on the signed-in role.
 

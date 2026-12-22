@@ -33,6 +33,8 @@ Then, as the owner:
     MIGRATE_DATABASE_URL=postgres://erp_owner:...@host/erp erp migrate
     psql -v app=erp_app -v owner=erp_owner -f scripts/db-roles.sql "postgres://erp_owner:...@host/erp"
 
+Set `APP_DATABASE_URL` to the restricted `erp_app` connection string for the running server. Keep `DATABASE_URL` (and optionally `MIGRATE_DATABASE_URL`) as the schema-owner connection used only by the explicit `erp migrate` command. The runtime prefers `APP_DATABASE_URL` and falls back to `DATABASE_URL` for local development.
+
 `erp_app` can read and write data. It cannot change the schema, drop or disable the audit-log triggers, truncate or edit the
 audit log, or read the migration table; all of that needs ownership or superuser rights. (Tested: each of those attempts is
 refused, and the full UI suites pass running as `erp_app`.) Upgrades: `erp migrate` as the owner first (the systemd unit
@@ -84,8 +86,9 @@ granted automatically.
 
 | Variable | Meaning |
 |---|---|
-| `DATABASE_URL` | the app's (restricted) database role |
-| `MIGRATE_DATABASE_URL` | schema-owner role used for migrations; if unset the app migrates with `DATABASE_URL` and holds owner rights (a startup note says so) |
+| `APP_DATABASE_URL` | restricted `erp_app` role used by the running application |
+| `DATABASE_URL` | schema-owner connection used by `erp migrate` when `MIGRATE_DATABASE_URL` is not set |
+| `MIGRATE_DATABASE_URL` | optional explicit schema-owner role used only for `erp migrate` |
 | `BIND` | listen address, default `0.0.0.0:3000`; use `127.0.0.1:3000` behind a proxy |
 | `TRUST_PROXY=1` | believe `X-Real-IP` / `X-Forwarded-Proto` from the proxy. Only behind a proxy that overwrites them |
 | `ADMIN_PASSWORD` | first start only; 10+ characters, not obvious, otherwise a random one is generated and printed once |

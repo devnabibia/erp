@@ -39,7 +39,9 @@ async fn main() -> anyhow::Result<()> {
         return Ok(());
     }
     let default_url = "postgres://erp:erp@localhost/erp";
-    let url = std::env::var("DATABASE_URL").unwrap_or_else(|_| default_url.into());
+    let url = std::env::var("APP_DATABASE_URL")
+        .or_else(|_| std::env::var("DATABASE_URL"))
+        .unwrap_or_else(|_| default_url.into());
     if url == default_url {
         eprintln!("warning: using the built-in development DATABASE_URL (erp:erp); set DATABASE_URL to a real, strong credential");
     }
