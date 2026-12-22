@@ -97,4 +97,18 @@ trial = request("/reports/trial-balance", token=token)
 if sum(x["debits_cents"] for x in trial) != sum(x["credits_cents"] for x in trial):
     raise SystemExit("trial balance became unbalanced after operational posting")
 
-print("PASS: health, login, restricted-role reads, manual and automatic balanced journal posting, trial balance")
+# Financial statements: as-of balance sheet must balance and period P&L
+# must include the bank-paid operating expense created above.
+today = time.strftime("%Y-%m-%d", time.gmtime())
+balance_sheet = request(f"/reports/balance-sheet?as_of={today}", token=token)
+if balance_sheet.get("totals", {}).get("difference_cents") != 0:
+    raise SystemExit(f"balance sheet does not balance: {balance_sheet!r}")
+income_statement = request(
+    f"/reports/income-statement?from={today}&to={today}", token=token
+)
+if income_statement.get("totals", {}).get("expenses_cents") != expense_amount:
+    raise SystemExit(f"income statement did not include the expense: {income_statement!r}")
+if income_statement.get("totals", {}).get("net_profit_cents") != -expense_amount:
+    raise SystemExit(f"income statement net result is incorrect: {income_statement!r}")
+
+print("PASS: health, login, restricted-role reads, manual and automatic balanced journal posting, trial balance and financial statements")
