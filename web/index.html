@@ -124,7 +124,7 @@ const esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&
 const money=c=>(c/100).toFixed(2), cents=v=>Math.round((parseFloat(v)||0)*100);
 const rank={cashier:1,manager:2,admin:3};
 let token=sessionStorage.getItem('t'), role=sessionStorage.getItem('r'), user=sessionStorage.getItem('u');
-let prods=[], stock={}, cart=[], poLines=[], custs=[], branchList=[], activeBranch=1, heldCarts=[], checkoutBusy=false;
+let prods=[], stock={}, cart=[], poLines=[], custs=[], branchList=[], activeBranch=1, heldCarts=[], checkoutBusy=false, branchSwitchBusy=false;
 const heldCartKey=()=> 'nabibia_one_held_carts_'+(user||'guest');
 function saveHeldCarts(){
   try{sessionStorage.setItem(heldCartKey(),JSON.stringify(heldCarts));}
@@ -239,18 +239,20 @@ async function pos(){
     '<button class="pri" id="chg" type="button">Complete sale</button><div id="rcpt"></div>'+
     '<div class="pos-held"><div class="pos-cart-head"><h3>Parked sales</h3><span class="mut" id="held-count">0</span></div><div id="held-list"></div></div></section></div>';
   $('#pos-branch').onchange=async()=>{
-    const nextBranch=+$('#pos-branch').value,previousBranch=activeBranch;
-    if(checkoutBusy){$('#pos-branch').value=String(previousBranch);toast('Wait for the current checkout to finish.',1);return}
-    if(cart.length&&!confirm('Changing branch will clear the current sale. Continue?')){
-      $('#pos-branch').value=String(previousBranch);return;
+    const select=$('#pos-branch'),nextBranch=+select.value,previousBranch=activeBranch;
+    if(checkoutBusy||branchSwitchBusy){select.value=String(previousBranch);toast('Wait for the current operation to finish.',1);return}
+    if(nextBranch===previousBranch)return;
+    if(cart.length&&!confirm('Changing branches will clear the current sale. Park it first if you want to keep it. Continue?')){
+      select.value=String(previousBranch);return;
     }
-    $('#pos-branch').disabled=true;
+    branchSwitchBusy=true;select.disabled=true;
     try{
       const rows=await api('/branches/'+nextBranch+'/stock');
       activeBranch=nextBranch;stock=Object.fromEntries(rows.map(i=>[i.product_id,i.on_hand]));
-      cart=[];drawGrid();drawCart();
-    }catch(e){$('#pos-branch').value=String(previousBranch);toast(e.message,1)}
-    finally{$('#pos-branch').disabled=false}
+      if(cart.length){cart=[];$('#disc').value='0';$('#cash-received').value='';}
+      drawGrid();drawCart();
+    }catch(e){select.value=String(previousBranch);toast(e.message,1)}
+    finally{branchSwitchBusy=false;if($('#pos-branch'))select.disabled=false}
   };
   $('#q').oninput=drawGrid;
   $('#q').onkeydown=e=>{
@@ -278,6 +280,7 @@ function drawGrid(){
   document.querySelectorAll('#grid [data-id]').forEach(b=>b.onclick=()=>addToCart(+b.dataset.id));
 }
 function addToCart(id){
+  if(branchSwitchBusy)return toast('Wait for the branch change to finish.',1);
   const product=prods.find(p=>p.id===id);if(!product)return;
   const line=cart.find(x=>x.id===id),next=(line?line.qty:0)+1;
   if(next>(stock[id]||0))return toast('Not enough stock for '+product.name,1);
@@ -285,6 +288,7 @@ function addToCart(id){
   drawCart();
 }
 function setCartQty(id,value){
+  if(branchSwitchBusy)return toast('Wait for the branch change to finish.',1);
   const line=cart.find(x=>x.id===id);if(!line)return;
   const qty=Math.floor(Number(value));
   if(!Number.isFinite(qty)||qty<=0){cart=cart.filter(x=>x.id!==id);drawCart();return}
@@ -322,6 +326,7 @@ function drawCashChange(){
   $('#change-due').textContent=money(Math.max(0,received-total));
 }
 function holdCart(){
+  if(branchSwitchBusy)return toast('Wait for the branch change to finish.',1);
   if(!cart.length)return toast('Add products before parking this sale',1);
   const id=Date.now();
   heldCarts.push({id:id,branch_id:activeBranch,lines:cart.map(x=>({id:x.id,qty:x.qty})),customer_id:$('#cust').value,discount:$('#disc').value,payment:$('#pay').value});
@@ -336,15 +341,17 @@ function drawHeldCarts(){
       '<button class="sm" type="button" data-resume="'+held.id+'">Resume</button></div>';
   }).join('')||'<p class="mut">No parked sales.</p>';
   document.querySelectorAll('[data-resume]').forEach(b=>b.onclick=async()=>{
+    if(checkoutBusy||branchSwitchBusy){toast('Wait for the current operation to finish.',1);return}
     if(cart.length&&!confirm('Replace the current sale with this parked sale? Park the current sale first to keep it.'))return;
     const held=heldCarts.find(x=>x.id===+b.dataset.resume);if(!held)return;
-    if(checkoutBusy){toast('Wait for the current checkout to finish.',1);return}
-    const nextBranch=held.branch_id;
+    const branch=$('#pos-branch'),previousBranch=activeBranch;
+    branchSwitchBusy=true;if(branch)branch.disabled=true;
     let inventory;
-    try{inventory=await api('/branches/'+nextBranch+'/stock');}
-    catch(e){toast(e.message,1);return}
-    activeBranch=nextBranch;stock=Object.fromEntries(inventory.map(i=>[i.product_id,i.on_hand]));
-    const branch=$('#pos-branch');if(branch)branch.value=String(activeBranch);
+    try{inventory=await api('/branches/'+held.branch_id+'/stock');}
+    catch(e){if(branch)branch.value=String(previousBranch);toast(e.message,1);return}
+    finally{branchSwitchBusy=false;if(branch)branch.disabled=false}
+    activeBranch=held.branch_id;stock=Object.fromEntries(inventory.map(i=>[i.product_id,i.on_hand]));
+    if(branch)branch.value=String(activeBranch);
     const rows=held.lines.filter(line=>prods.some(p=>p.id===line.id)).map(line=>({id:line.id,qty:Math.min(line.qty,stock[line.id]||0)})).filter(line=>line.qty>0);
     cart=rows;$('#cust').value=held.customer_id||'';$('#disc').value=held.discount||'0';$('#pay').value=held.payment||'cash';
     $('#cash-box').hidden=$('#pay').value!=='cash';$('#cash-received').value='';
@@ -353,7 +360,7 @@ function drawHeldCarts(){
   });
 }
 async function charge(){
-  if(checkoutBusy)return;
+  if(checkoutBusy||branchSwitchBusy)return;
   if(!cart.length)return toast('Cart is empty',1);
   const totals=cartTotals();
   if(totals.discount<0||totals.discount>totals.subtotal)return toast('Discount must not exceed the sale subtotal',1);
