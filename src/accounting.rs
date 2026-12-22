@@ -205,6 +205,31 @@ pub async fn create_journal(
     Ok(Json(row))
 }
 
+pub async fn journal_detail(
+    State(db): State<Db>,
+    axum::extract::Path(id): axum::extract::Path<i64>,
+) -> Result<Json<serde_json::Value>> {
+    let entry = sqlx::query_as::<_, JournalRow>(
+        "SELECT j.id,to_char(j.entry_date,'YYYY-MM-DD') AS entry_date,j.description,j.reference,
+                j.created_by,u.username,
+                COALESCE(SUM(l.debit_cents),0)::BIGINT AS debit_cents,
+                COALESCE(SUM(l.credit_cents),0)::BIGINT AS credit_cents,j.created_at
+         FROM journal_entries j JOIN users u ON u.id=j.created_by
+         JOIN journal_lines l ON l.journal_entry_id=j.id
+         WHERE j.id=$1 GROUP BY j.id,u.username")
+        .bind(id).fetch_one(&db).await?;
+    let lines: Vec<serde_json::Value> = sqlx::query_as::<_, (i64,i64,String,String,Option<String>,i64,i64)>(
+        "SELECT l.id,l.account_id,a.code,a.name,l.description,l.debit_cents,l.credit_cents
+         FROM journal_lines l JOIN gl_accounts a ON a.id=l.account_id
+         WHERE l.journal_entry_id=$1 ORDER BY l.id")
+        .bind(id).fetch_all(&db).await?
+        .into_iter().map(|(id,account_id,code,account_name,description,debit_cents,credit_cents)| {
+            json!({"id":id,"account_id":account_id,"account_code":code,"account_name":account_name,
+                   "description":description,"debit_cents":debit_cents,"credit_cents":credit_cents})
+        }).collect();
+    Ok(Json(json!({"entry":entry,"lines":lines})))
+}
+
 pub async fn trial_balance(State(db): State<Db>) -> Result<Json<Vec<serde_json::Value>>> {
     let rows: Vec<(i64,String,String,String,i64,i64)> = sqlx::query_as(
         "SELECT a.id,a.code,a.name,a.account_type,
