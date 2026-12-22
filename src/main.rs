@@ -26,9 +26,13 @@ use axum::{
     Router,
 };
 
-/// Readiness check: a live process is not ready until its database and latest
-/// purchase-receiving schema are available to the restricted runtime role.
-async fn health(
+/// Liveness check used by Render to confirm that the HTTP process is running.
+async fn health() -> &'static str {
+    "ok"
+}
+
+/// Readiness check: the database and latest purchase-receiving schema must be available.
+async fn ready(
     axum::extract::State(db): axum::extract::State<db::Db>,
 ) -> (axum::http::StatusCode, &'static str) {
     let ready = sqlx::query_scalar::<_, bool>(
@@ -176,6 +180,7 @@ async fn main() -> anyhow::Result<()> {
             get(|| async { axum::response::Html(security::INDEX_HTML) }),
         )
         .route("/health", get(health))
+        .route("/ready", get(ready))
         .route("/login", post(auth::login))
         .route("/admin/recovery", post(auth::recover_admin_password))
         .merge(staff)
