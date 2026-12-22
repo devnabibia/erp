@@ -473,7 +473,7 @@ async function buy(){
   <label>Product<select id="o2">${p.map(x=>`<option value="${x.id}">${esc(x.name)}</option>`).join('')}</select></label>
   <label>Quantity<input id="o3" type="number" min="1" value="1"></label><label>Unit cost<input id="o4" type="number" min="0" step="0.01" value="0"></label>
   <button class="sm" id="oadd" type="button">Add line</button><div id="olines"></div><button class="pri" id="osave">Create order</button></div></div>
-  <div class="card"><h3>Purchase orders</h3><label>Receive into branch<select id="receive-branch">${branchList.map(b=>`<option value="${b.id}">${esc(b.name)}</option>`).join('')}</select></label><table><tr><th>#</th><th>Supplier</th><th>Status</th><th></th></tr>${pos_.map(o=>`<tr><td>${o.id}</td><td>${esc(S[o.supplier_id]||o.supplier_id)}</td><td>${esc(o.status)}</td><td>${o.status==='open'?`<button class="sm" data-r="${o.id}">Receive</button>`:''}</td></tr>`).join('')}</table></div>`;
+  <div class="card"><h3>Purchase orders</h3><label>Receive into branch<select id="receive-branch">${branchList.map(b=>`<option value="${b.id}">${esc(b.name)}</option>`).join('')}</select></label><table><tr><th>#</th><th>Supplier</th><th>Status</th><th></th></tr>${pos_.map(o=>`<tr><td>${o.id}</td><td>${esc(S[o.supplier_id]||o.supplier_id)}</td><td>${esc(o.status)}</td><td><button class="sm" data-po-view="${o.id}">View</button> ${o.status==='open'?`<button class="sm" data-r="${o.id}">Receive</button>`:''}</td></tr>`).join('')}</table><div id="po-detail"></div></div>`;
   drawPo();
   $('#sf').onsubmit=async e=>{e.preventDefault();try{await api('/suppliers',{method:'POST',body:{name:$('#s1').value,email:$('#s2').value||null}});toast('Supplier added');buy()}catch(x){toast(x.message,1)}};
   $('#oadd').onclick=()=>{
@@ -490,6 +490,18 @@ async function buy(){
     try{await api('/purchase-orders',{method:'POST',body:{supplier_id:+$('#o1').value,lines:poLines}});poLines=[];toast('Order created');buy()}
     catch(x){toast(x.message,1);button.disabled=false;button.textContent='Create order'}
   };
+  document.querySelectorAll('[data-po-view]').forEach(b=>b.onclick=async()=>{
+    const id=+b.dataset.poView, panel=$('#po-detail'); b.disabled=true;
+    try{
+      const order=await api('/purchase-orders/'+id);
+      const names=Object.fromEntries(prods.map(p=>[p.id,p.name]));
+      panel.innerHTML='<div class="card"><h3>Purchase order #'+order.id+'</h3><p class="mut">Supplier: '+esc(S[order.supplier_id]||order.supplier_id)+' · Status: '+esc(order.status)+'</p>'+
+        '<table><tr><th>Product</th><th class="num">Ordered qty</th><th class="num">Unit cost</th><th class="num">Line total</th></tr>'+
+        order.lines.map(line=>'<tr><td>'+esc(names[line.product_id]||('Product '+line.product_id))+'</td><td class="num">'+line.qty+'</td><td class="num">'+money(line.unit_cost_cents)+'</td><td class="num">'+money(line.qty*line.unit_cost_cents)+'</td></tr>').join('')+'</table>'+
+        '<div class="total"><span>Order total</span><b>'+money(order.total_cents)+'</b></div></div>';
+      panel.scrollIntoView({behavior:'smooth',block:'nearest'});
+    }catch(x){toast(x.message,1)}finally{b.disabled=false}
+  });
   document.querySelectorAll('[data-r]').forEach(b=>b.onclick=async()=>{
     if(!confirm('Receive this purchase order into '+$('#receive-branch').selectedOptions[0].text+'?'))return;
     b.disabled=true;b.textContent='Receiving...';
