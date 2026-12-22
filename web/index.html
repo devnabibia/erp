@@ -60,7 +60,7 @@ const esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&
 const money=c=>(c/100).toFixed(2), cents=v=>Math.round((parseFloat(v)||0)*100);
 const rank={cashier:1,manager:2,admin:3};
 let token=sessionStorage.getItem('t'), role=sessionStorage.getItem('r'), user=sessionStorage.getItem('u');
-let prods=[], stock={}, cart=[], poLines=[], custs=[];
+let prods=[], stock={}, cart=[], poLines=[], custs=[], branchList=[], activeBranch=1;
 const isMgr=()=>rank[role]>=2;
 
 function toast(m,bad){const d=document.createElement('div');d.className='toast'+(bad?' bad':'');d.textContent=m;$('#toasts').append(d);setTimeout(()=>d.remove(),3500)}
@@ -141,8 +141,9 @@ async function show(t){
 
 /* ---------- POS ---------- */
 async function pos(){
-  const [p,inv,cu,tl]=await Promise.all([api('/products'),api('/inventory'),api('/customers'),api('/till/current').catch(()=>({open:false}))]);
-  prods=p;custs=cu;stock=Object.fromEntries(inv.map(i=>[i.id,i.on_hand]));
+  const [p,branches,cu,tl]=await Promise.all([api('/products'),api('/branches'),api('/customers'),api('/till/current').catch(()=>({open:false}))]);
+  prods=p;custs=cu;branchList=branches.filter(b=>b.active);if(!branchList.some(b=>b.id===activeBranch))activeBranch=branchList[0]?.id||1;
+  const inv=await api('/branches/'+activeBranch+'/stock');stock=Object.fromEntries(inv.map(i=>[i.product_id,i.on_hand]));
   V().innerHTML=`<p class="mut" id="tillbar">${tl.open?'Till open since '+esc(tl.session.opened_at)+' (UTC)':'No till open. Open one on the Till tab to track cash.'}</p><div class="split"><div><input id="q" placeholder="Search name or SKU"><div id="grid" class="grid"></div></div>
   <div class="card"><h3>Cart</h3><div id="cart"></div>
   <label>Customer (optional)<select id="cust"><option value="">Walk-in</option>${custs.map(c=>`<option value="${c.id}">${esc(c.name)}</option>`).join('')}</select></label>
@@ -150,6 +151,8 @@ async function pos(){
   <label>Payment<select id="pay"><option>cash</option><option>card</option><option>mobile</option></select></label>
   <div class="total"><span>Total</span><b id="tot">0.00</b></div>
   <button class="pri" id="chg">Charge</button><div id="rcpt"></div></div></div>`;
+  const branchLabel=document.createElement('label');branchLabel.textContent='Sales branch';const branchSelect=document.createElement('select');branchSelect.id='pos-branch';branchSelect.innerHTML=branchList.map(b=>'<option value="'+b.id+'" '+(b.id===activeBranch?'selected':'')+'>'+esc(b.name)+'</option>').join('');branchLabel.append(branchSelect);V().prepend(branchLabel);
+  branchSelect.onchange=async()=>{activeBranch=+branchSelect.value;try{const rows=await api('/branches/'+activeBranch+'/stock');stock=Object.fromEntries(rows.map(i=>[i.product_id,i.on_hand]));cart=[];drawGrid();drawCart()}catch(e){toast(e.message,1)}};
   $('#q').oninput=drawGrid;
   // Scanners type the code and press Enter: add by exact barcode/SKU, or the single visible match.
   $('#q').onkeydown=e=>{if(e.key!=='Enter')return;const v=e.target.value.trim();if(!v)return;
@@ -181,7 +184,7 @@ function drawCart(){
 async function charge(){
   if(!cart.length)return toast('Cart is empty',1);
   try{
-    const r=await api('/sales',{method:'POST',body:{customer_id:$('#cust').value?+$('#cust').value:null,payment_method:$('#pay').value,discount_cents:cents($('#disc').value),lines:cart.map(c=>({product_id:c.id,qty:c.qty}))}});
+    const r=await api('/sales',{method:'POST',body:{customer_id:$('#cust').value?+$('#cust').value:null,branch_id:activeBranch,payment_method:$('#pay').value,discount_cents:cents($('#disc').value),lines:cart.map(c=>({product_id:c.id,qty:c.qty}))}});
     const P=Object.fromEntries(prods.map(p=>[p.id,p]));cart=[];await pos();
     $('#rcpt').innerHTML=`<div class="rcpt"><b>Sale #${r.id}</b> · ${esc(r.payment_method)}${r.customer_id?' · '+esc(custs.find(c=>c.id===r.customer_id)?.name||''):''}<br>`+
       r.lines.map(l=>`${esc(P[l.product_id]?.name||l.product_id)} × ${l.qty} — ${money(l.qty*l.unit_price_cents)}`).join('<br>')+
