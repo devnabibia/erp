@@ -147,13 +147,12 @@ Tested: 60 parallel checkouts against 46 in stock -> exactly 46 succeed.
 
 A SQLite version (zero setup, single file) is kept in `erp-rs-sqlite.zip`.
 
-Next major work: tenant isolation and per-business provisioning, tax handling, a general ledger/accounting module,
-automated backups and restore drills, and optional offline-capable POS workflows.
+Next major work: tenant isolation and per-business provisioning, Kenyan tax/eTIMS handling, financial statements and reconciliation, automated backups and restore drills, and optional offline-capable POS workflows.
 
 
 ## General ledger (manager)
 
-The general-ledger foundation provides a starter chart of accounts and immutable, balanced journal posting. Amounts use integer cents.
+The general ledger provides a starter chart of accounts and immutable, balanced journal posting. Amounts use integer cents. Operational journals are written in the same database transaction as their source event, with a unique source key to prevent duplicate postings.
 
 - `GET /accounts` lists the chart of accounts; `POST /accounts` creates an account. Account types are `asset`, `liability`, `equity`, `income` and `expense`.
 - `GET /journal-entries` lists posted entries; `GET /journal-entries/:id` returns the entry and its lines.
@@ -162,4 +161,4 @@ The general-ledger foundation provides a starter chart of accounts and immutable
 
 The starter accounts include cash, bank, receivables, inventory, payables, owner equity, sales revenue, other income, cost of goods sold and operating expenses. They are templates, not a substitute for reviewing a business's actual chart of accounts.
 
-**Important scope limit:** this is a manual ledger foundation. Existing sales, stock, purchases, expenses, customer invoices and supplier bills are not yet automatically posted to it. Do not use the trial balance as a complete statutory financial statement until those integrations, opening balances, tax treatment and reconciliation workflows are implemented and verified.
+Automatic posting currently covers sales (including cost of goods sold using the product's recorded unit cost), operating expenses, supplier bills and supplier-bill payments, and customer-invoice payments. Credit sales debit receivables; cash sales debit cash; card/mobile sales debit bank. Supplier-bill creation recognizes inventory and accounts payable; payments reduce the payable. Each operational posting is atomic with its source record and protected by a unique source identity. The trial balance is still not a complete statutory financial statement: opening balances, full purchase/stock valuation policies, tax treatment, bank reconciliation, period close and full financial statements remain to be implemented and verified.
