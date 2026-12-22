@@ -16,7 +16,7 @@
    `REQUIRE_MFA=admin,manager` so privileged accounts cannot skip it.
 5. **Backups on a timer** (`deploy/erp-backup.*`), copied off the machine, plus the weekly restore test
    (`deploy/erp-verify-restore.*`). Do one manual restore drill before you rely on any of it.
-6. **Watch it**: `GET /health` checks database connectivity and required schema (including partial purchase receiving); it returns HTTP 503 until the database is migrated. Also monitor failed systemd units (backup and restore-test failures must reach a human), disk space, and PostgreSQL itself.
+6. **Watch it**: `GET /health` is a liveness check for the HTTP process. `GET /ready` checks database connectivity and the required schema (including partial purchase receiving), returning HTTP 503 until migrations are current. Use `/ready` for operator checks; switch the platform health-check path to `/ready` only after a deployment migration step is configured. Also monitor failed systemd units (backup and restore-test failures must reach a human), disk space, and PostgreSQL itself.
 
 ## Database roles
 
