@@ -220,9 +220,18 @@ async function pos(){
     '<button class="pri" id="chg" type="button">Complete sale</button><div id="rcpt"></div>'+
     '<div class="pos-held"><div class="pos-cart-head"><h3>Parked sales</h3><span class="mut" id="held-count">0</span></div><div id="held-list"></div></div></section></div>';
   $('#pos-branch').onchange=async()=>{
-    activeBranch=+$('#pos-branch').value;
-    try{const rows=await api('/branches/'+activeBranch+'/stock');stock=Object.fromEntries(rows.map(i=>[i.product_id,i.on_hand]));cart=[];drawGrid();drawCart()}
-    catch(e){toast(e.message,1)}
+    const nextBranch=+$('#pos-branch').value,previousBranch=activeBranch;
+    if(checkoutBusy){$('#pos-branch').value=String(previousBranch);toast('Wait for the current checkout to finish.',1);return}
+    if(cart.length&&!confirm('Changing branch will clear the current sale. Continue?')){
+      $('#pos-branch').value=String(previousBranch);return;
+    }
+    $('#pos-branch').disabled=true;
+    try{
+      const rows=await api('/branches/'+nextBranch+'/stock');
+      activeBranch=nextBranch;stock=Object.fromEntries(rows.map(i=>[i.product_id,i.on_hand]));
+      cart=[];drawGrid();drawCart();
+    }catch(e){$('#pos-branch').value=String(previousBranch);toast(e.message,1)}
+    finally{$('#pos-branch').disabled=false}
   };
   $('#q').oninput=drawGrid;
   $('#q').onkeydown=e=>{
@@ -310,9 +319,13 @@ function drawHeldCarts(){
   document.querySelectorAll('[data-resume]').forEach(b=>b.onclick=async()=>{
     if(cart.length&&!confirm('Replace the current sale with this parked sale? Park the current sale first to keep it.'))return;
     const held=heldCarts.find(x=>x.id===+b.dataset.resume);if(!held)return;
-    activeBranch=held.branch_id;const branch=$('#pos-branch');if(branch)branch.value=String(activeBranch);
-    try{const inventory=await api('/branches/'+activeBranch+'/stock');stock=Object.fromEntries(inventory.map(i=>[i.product_id,i.on_hand]));}
+    if(checkoutBusy){toast('Wait for the current checkout to finish.',1);return}
+    const nextBranch=held.branch_id;
+    let inventory;
+    try{inventory=await api('/branches/'+nextBranch+'/stock');}
     catch(e){toast(e.message,1);return}
+    activeBranch=nextBranch;stock=Object.fromEntries(inventory.map(i=>[i.product_id,i.on_hand]));
+    const branch=$('#pos-branch');if(branch)branch.value=String(activeBranch);
     const rows=held.lines.filter(line=>prods.some(p=>p.id===line.id)).map(line=>({id:line.id,qty:Math.min(line.qty,stock[line.id]||0)})).filter(line=>line.qty>0);
     cart=rows;$('#cust').value=held.customer_id||'';$('#disc').value=held.discount||'0';$('#pay').value=held.payment||'cash';
     $('#cash-box').hidden=$('#pay').value!=='cash';$('#cash-received').value='';
