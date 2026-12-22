@@ -16,14 +16,18 @@ pub fn base32_encode(data: &[u8]) -> String {
         }
         buf &= (1 << bits) - 1;
     }
-    if bits > 0 { out.push(B32[((buf << (5 - bits)) & 31) as usize] as char); }
+    if bits > 0 {
+        out.push(B32[((buf << (5 - bits)) & 31) as usize] as char);
+    }
     out
 }
 
 pub fn base32_decode(s: &str) -> Option<Vec<u8>> {
     let (mut out, mut buf, mut bits) = (Vec::new(), 0u32, 0u32);
     for c in s.chars().filter(|c| *c != '=' && !c.is_whitespace()) {
-        let v = B32.iter().position(|&x| x as char == c.to_ascii_uppercase())? as u32;
+        let v = B32
+            .iter()
+            .position(|&x| x as char == c.to_ascii_uppercase())? as u32;
         buf = (buf << 5) | v;
         bits += 5;
         if bits >= 8 {
@@ -41,18 +45,25 @@ pub fn code_at(secret: &[u8], step: u64, modulus: u32) -> u32 {
     mac.update(&step.to_be_bytes());
     let h = mac.finalize().into_bytes();
     let o = (h[19] & 0x0f) as usize;
-    let bin = ((h[o] as u32 & 0x7f) << 24) | ((h[o + 1] as u32) << 16) | ((h[o + 2] as u32) << 8) | h[o + 3] as u32;
+    let bin = ((h[o] as u32 & 0x7f) << 24)
+        | ((h[o + 1] as u32) << 16)
+        | ((h[o + 2] as u32) << 8)
+        | h[o + 3] as u32;
     bin % modulus
 }
 
 /// Checks a 6-digit code against the current step and one step either side (clock drift). Returns the matched step,
 /// which must be greater than `last_step` so each code works once.
 pub fn verify(secret_b32: &str, code: &str, now_secs: u64, last_step: i64) -> Option<i64> {
-    if code.len() != 6 || !code.bytes().all(|b| b.is_ascii_digit()) { return None; }
+    if code.len() != 6 || !code.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
     let want: u32 = code.parse().ok()?;
     let secret = base32_decode(secret_b32)?;
     let now_step = (now_secs / 30) as i64;
-    [-1i64, 0, 1].into_iter().map(|d| now_step + d)
+    [-1i64, 0, 1]
+        .into_iter()
+        .map(|d| now_step + d)
         .find(|&s| s > last_step && s >= 0 && code_at(&secret, s as u64, 1_000_000) == want)
 }
 
@@ -63,21 +74,34 @@ pub fn new_secret() -> String {
 }
 
 fn pct(s: &str) -> String {
-    s.bytes().map(|b| if b.is_ascii_alphanumeric() || b"-_.~".contains(&b) { (b as char).to_string() } else { format!("%{b:02X}") }).collect()
+    s.bytes()
+        .map(|b| {
+            if b.is_ascii_alphanumeric() || b"-_.~".contains(&b) {
+                (b as char).to_string()
+            } else {
+                format!("%{b:02X}")
+            }
+        })
+        .collect()
 }
 
 pub fn otpauth_uri(secret: &str, username: &str) -> String {
-    format!("otpauth://totp/ERP:{}?secret={secret}&issuer=ERP&algorithm=SHA1&digits=6&period=30", pct(username))
+    format!(
+        "otpauth://totp/ERP:{}?secret={secret}&issuer=ERP&algorithm=SHA1&digits=6&period=30",
+        pct(username)
+    )
 }
 
 /// Ten one-time recovery codes, 50 bits each, shown as XXXXX-XXXXX.
 pub fn new_recovery_codes() -> Vec<String> {
-    (0..10).map(|_| {
-        let mut b = [0u8; 8];
-        OsRng.fill_bytes(&mut b);
-        let s = base32_encode(&b)[..10].to_string();
-        format!("{}-{}", &s[..5], &s[5..])
-    }).collect()
+    (0..10)
+        .map(|_| {
+            let mut b = [0u8; 8];
+            OsRng.fill_bytes(&mut b);
+            let s = base32_encode(&b)[..10].to_string();
+            format!("{}-{}", &s[..5], &s[5..])
+        })
+        .collect()
 }
 
 #[cfg(test)]
@@ -87,27 +111,60 @@ mod tests {
     #[test]
     fn rfc6238_vectors() {
         let secret = b"12345678901234567890";
-        for (t, want) in [(59u64, 94287082u32), (1111111109, 7081804), (1111111111, 14050471), (1234567890, 89005924),
-                          (2000000000, 69279037), (20000000000, 65353130)] {
+        for (t, want) in [
+            (59u64, 94287082u32),
+            (1111111109, 7081804),
+            (1111111111, 14050471),
+            (1234567890, 89005924),
+            (2000000000, 69279037),
+            (20000000000, 65353130),
+        ] {
             assert_eq!(code_at(secret, t / 30, 100_000_000), want, "T={t}");
         }
     }
     #[test]
     fn base32_roundtrip_and_known() {
-        assert_eq!(base32_encode(b"12345678901234567890"), "GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ"); // RFC 4648 / RFC 6238 secret
-        for n in 0..40 { let v: Vec<u8> = (0..n as u8).map(|i| i.wrapping_mul(37).wrapping_add(11)).collect(); assert_eq!(base32_decode(&base32_encode(&v)).unwrap(), v); }
-        assert_eq!(base32_decode("gezd gnbv").unwrap(), base32_decode("GEZDGNBV").unwrap());
+        assert_eq!(
+            base32_encode(b"12345678901234567890"),
+            "GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ"
+        ); // RFC 4648 / RFC 6238 secret
+        for n in 0..40 {
+            let v: Vec<u8> = (0..n as u8)
+                .map(|i| i.wrapping_mul(37).wrapping_add(11))
+                .collect();
+            assert_eq!(base32_decode(&base32_encode(&v)).unwrap(), v);
+        }
+        assert_eq!(
+            base32_decode("gezd gnbv").unwrap(),
+            base32_decode("GEZDGNBV").unwrap()
+        );
         assert!(base32_decode("not base32!").is_none());
     }
     #[test]
     fn verify_window_and_replay() {
         let s = base32_encode(b"12345678901234567890");
-        let now = 1_700_000_000u64; let step = (now / 30) as i64;
-        let code = format!("{:06}", code_at(b"12345678901234567890", step as u64, 1_000_000));
+        let now = 1_700_000_000u64;
+        let step = (now / 30) as i64;
+        let code = format!(
+            "{:06}",
+            code_at(b"12345678901234567890", step as u64, 1_000_000)
+        );
         assert_eq!(verify(&s, &code, now, 0), Some(step));
-        assert_eq!(verify(&s, &code, now + 30, 0), Some(step), "one step of drift is allowed");
-        assert_eq!(verify(&s, &code, now + 90, 0), None, "three steps away is not");
-        assert_eq!(verify(&s, &code, now, step), None, "same code twice is refused");
+        assert_eq!(
+            verify(&s, &code, now + 30, 0),
+            Some(step),
+            "one step of drift is allowed"
+        );
+        assert_eq!(
+            verify(&s, &code, now + 90, 0),
+            None,
+            "three steps away is not"
+        );
+        assert_eq!(
+            verify(&s, &code, now, step),
+            None,
+            "same code twice is refused"
+        );
         assert_eq!(verify(&s, "12345", now, 0), None);
         assert_eq!(verify(&s, "12345a", now, 0), None);
     }
@@ -120,6 +177,9 @@ mod tests {
     }
     #[test]
     fn uri_escapes_username() {
-        assert_eq!(otpauth_uri("ABC", "a b&c"), "otpauth://totp/ERP:a%20b%26c?secret=ABC&issuer=ERP&algorithm=SHA1&digits=6&period=30");
+        assert_eq!(
+            otpauth_uri("ABC", "a b&c"),
+            "otpauth://totp/ERP:a%20b%26c?secret=ABC&issuer=ERP&algorithm=SHA1&digits=6&period=30"
+        );
     }
 }
