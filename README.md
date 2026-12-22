@@ -9,7 +9,7 @@ Rust ERP backend: **inventory, purchasing, POS, returns, reports** with a built-
 
     DATABASE_URL=postgres://user:pass@host/db BIND=127.0.0.1:8080 cargo run
 
-Configure with `DATABASE_URL` and `BIND` (above). Default `DATABASE_URL` is `postgres://erp:erp@localhost/erp`. Tables are created on startup. Use a recent Rust toolchain (built and tested with 1.97).
+Configure with `DATABASE_URL` and `BIND` (above). `DB_MAX_CONNECTIONS` (default 1) sets the database pool size. Default `DATABASE_URL` is `postgres://erp:erp@localhost/erp`. Tables are created on startup. Use a recent Rust toolchain (built and tested with 1.97).
 
 Open http://localhost:3000 for the web UI (embedded in the binary from `web/index.html`, no build step):
 POS counter, transaction history and printable receipts, cashier shifts with cash reconciliation, stock, dashboard,

@@ -1,6 +1,8 @@
 -- Data integrity checks. Every row is (check, violations); anything above 0 is a problem.
 -- Run against production any time:  psql "$DATABASE_URL" -At -F'|' -f scripts/integrity.sql
 -- verify-restore.sh runs it against a freshly restored backup.
+\set QUIET on
+SET search_path TO erp;
 SELECT 'products with negative stock', COUNT(*) FROM (
   SELECT p.id FROM products p JOIN stock_movements m ON m.product_id = p.id GROUP BY p.id HAVING SUM(m.qty) < 0) t
 UNION ALL

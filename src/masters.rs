@@ -1,22 +1,40 @@
 //! Master data: products, suppliers, customers.
-use crate::{audit, auth::AuthUser, db::Db, error::{AppError, Result}};
-use axum::{extract::{Path, State}, Extension, Json};
-use serde_json::{json, Value};
+use crate::{
+    audit,
+    auth::AuthUser,
+    db::Db,
+    error::{AppError, Result},
+};
+use axum::{
+    extract::{Path, State},
+    Extension, Json,
+};
 use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
 use sqlx::FromRow;
 
 #[derive(Serialize, FromRow)]
 pub struct Product {
-    id: i64, sku: String, name: String, barcode: Option<String>,
-    price_cents: i64, cost_cents: i64, reorder_level: i64, active: bool,
+    id: i64,
+    sku: String,
+    name: String,
+    barcode: Option<String>,
+    price_cents: i64,
+    cost_cents: i64,
+    reorder_level: i64,
+    active: bool,
 }
 
 #[derive(Deserialize)]
 pub struct NewProduct {
-    sku: String, name: String, price_cents: i64,
+    sku: String,
+    name: String,
+    price_cents: i64,
     barcode: Option<String>,
-    #[serde(default)] cost_cents: i64,
-    #[serde(default)] reorder_level: i64,
+    #[serde(default)]
+    cost_cents: i64,
+    #[serde(default)]
+    reorder_level: i64,
 }
 
 const PCOLS: &str = "id, sku, name, barcode, price_cents, cost_cents, reorder_level, active";
@@ -26,7 +44,11 @@ fn clean(s: Option<String>) -> Option<String> {
     s.map(|x| x.trim().to_string()).filter(|x| !x.is_empty())
 }
 
-pub async fn create_product(State(db): State<Db>, Extension(me): Extension<AuthUser>, Json(p): Json<NewProduct>) -> Result<Json<Product>> {
+pub async fn create_product(
+    State(db): State<Db>,
+    Extension(me): Extension<AuthUser>,
+    Json(p): Json<NewProduct>,
+) -> Result<Json<Product>> {
     if p.sku.trim().is_empty() || p.name.trim().is_empty() {
         return Err(AppError::BadRequest("sku and name are required".into()));
     }
@@ -36,10 +58,16 @@ pub async fn create_product(State(db): State<Db>, Extension(me): Extension<AuthU
     let mut tx = db.begin().await?;
     let row = sqlx::query_as::<_, Product>(&format!(
         "INSERT INTO products (sku, name, price_cents, cost_cents, reorder_level, barcode) \
-         VALUES ($1,$2,$3,$4,$5,$6) RETURNING {PCOLS}"))
-        .bind(p.sku.trim()).bind(p.name.trim())
-        .bind(p.price_cents).bind(p.cost_cents).bind(p.reorder_level).bind(clean(p.barcode))
-        .fetch_one(&mut *tx).await?;
+         VALUES ($1,$2,$3,$4,$5,$6) RETURNING {PCOLS}"
+    ))
+    .bind(p.sku.trim())
+    .bind(p.name.trim())
+    .bind(p.price_cents)
+    .bind(p.cost_cents)
+    .bind(p.reorder_level)
+    .bind(clean(p.barcode))
+    .fetch_one(&mut *tx)
+    .await?;
     audit::log(&mut tx, Some(&me), "product.create", "product", Some(row.id),
         json!({"sku": row.sku, "name": row.name, "price_cents": row.price_cents, "barcode": row.barcode})).await?;
     tx.commit().await?;
@@ -48,31 +76,46 @@ pub async fn create_product(State(db): State<Db>, Extension(me): Extension<AuthU
 
 pub async fn list_products(State(db): State<Db>) -> Result<Json<Vec<Product>>> {
     let rows = sqlx::query_as::<_, Product>(&format!("SELECT {PCOLS} FROM products ORDER BY name"))
-        .fetch_all(&db).await?;
+        .fetch_all(&db)
+        .await?;
     Ok(Json(rows))
 }
 
 pub async fn get_product(State(db): State<Db>, Path(id): Path<i64>) -> Result<Json<Product>> {
     let row = sqlx::query_as::<_, Product>(&format!("SELECT {PCOLS} FROM products WHERE id=$1"))
-        .bind(id).fetch_one(&db).await?;
+        .bind(id)
+        .fetch_one(&db)
+        .await?;
     Ok(Json(row))
 }
 
 /// Scanner lookup: exact barcode match on an active product.
 pub async fn by_barcode(State(db): State<Db>, Path(code): Path<String>) -> Result<Json<Product>> {
-    let row = sqlx::query_as::<_, Product>(&format!("SELECT {PCOLS} FROM products WHERE barcode=$1 AND active"))
-        .bind(code.trim()).fetch_one(&db).await?;
+    let row = sqlx::query_as::<_, Product>(&format!(
+        "SELECT {PCOLS} FROM products WHERE barcode=$1 AND active"
+    ))
+    .bind(code.trim())
+    .fetch_one(&db)
+    .await?;
     Ok(Json(row))
 }
 
 /// Partial update: omitted fields stay as they are. `barcode: ""` clears the barcode.
 #[derive(Deserialize)]
 pub struct PatchProduct {
-    name: Option<String>, price_cents: Option<i64>, reorder_level: Option<i64>,
-    barcode: Option<String>, active: Option<bool>,
+    name: Option<String>,
+    price_cents: Option<i64>,
+    reorder_level: Option<i64>,
+    barcode: Option<String>,
+    active: Option<bool>,
 }
 
-pub async fn patch_product(State(db): State<Db>, Extension(me): Extension<AuthUser>, Path(id): Path<i64>, Json(p): Json<PatchProduct>) -> Result<Json<Product>> {
+pub async fn patch_product(
+    State(db): State<Db>,
+    Extension(me): Extension<AuthUser>,
+    Path(id): Path<i64>,
+    Json(p): Json<PatchProduct>,
+) -> Result<Json<Product>> {
     if p.price_cents.is_some_and(|v| v < 0) || p.reorder_level.is_some_and(|v| v < 0) {
         return Err(AppError::BadRequest("amounts must be >= 0".into()));
     }
@@ -80,8 +123,12 @@ pub async fn patch_product(State(db): State<Db>, Extension(me): Extension<AuthUs
         return Err(AppError::BadRequest("name cannot be empty".into()));
     }
     let mut tx = db.begin().await?;
-    let old = sqlx::query_as::<_, Product>(&format!("SELECT {PCOLS} FROM products WHERE id=$1 FOR UPDATE"))
-        .bind(id).fetch_one(&mut *tx).await?;
+    let old = sqlx::query_as::<_, Product>(&format!(
+        "SELECT {PCOLS} FROM products WHERE id=$1 FOR UPDATE"
+    ))
+    .bind(id)
+    .fetch_one(&mut *tx)
+    .await?;
     let row = sqlx::query_as::<_, Product>(&format!(
         "UPDATE products SET name = COALESCE($1, name), price_cents = COALESCE($2, price_cents), \
          reorder_level = COALESCE($3, reorder_level), \
@@ -92,27 +139,70 @@ pub async fn patch_product(State(db): State<Db>, Extension(me): Extension<AuthUs
         .fetch_one(&mut *tx).await?;
     // Record exactly what changed (old -> new); no entry if nothing did.
     let mut ch = serde_json::Map::new();
-    if old.name != row.name { ch.insert("name".into(), json!({"from": old.name, "to": row.name})); }
-    if old.price_cents != row.price_cents { ch.insert("price_cents".into(), json!({"from": old.price_cents, "to": row.price_cents})); }
-    if old.reorder_level != row.reorder_level { ch.insert("reorder_level".into(), json!({"from": old.reorder_level, "to": row.reorder_level})); }
-    if old.barcode != row.barcode { ch.insert("barcode".into(), json!({"from": old.barcode, "to": row.barcode})); }
-    if old.active != row.active { ch.insert("active".into(), json!({"from": old.active, "to": row.active})); }
+    if old.name != row.name {
+        ch.insert("name".into(), json!({"from": old.name, "to": row.name}));
+    }
+    if old.price_cents != row.price_cents {
+        ch.insert(
+            "price_cents".into(),
+            json!({"from": old.price_cents, "to": row.price_cents}),
+        );
+    }
+    if old.reorder_level != row.reorder_level {
+        ch.insert(
+            "reorder_level".into(),
+            json!({"from": old.reorder_level, "to": row.reorder_level}),
+        );
+    }
+    if old.barcode != row.barcode {
+        ch.insert(
+            "barcode".into(),
+            json!({"from": old.barcode, "to": row.barcode}),
+        );
+    }
+    if old.active != row.active {
+        ch.insert(
+            "active".into(),
+            json!({"from": old.active, "to": row.active}),
+        );
+    }
     if !ch.is_empty() {
-        audit::log(&mut tx, Some(&me), "product.update", "product", Some(id), Value::Object(ch)).await?;
+        audit::log(
+            &mut tx,
+            Some(&me),
+            "product.update",
+            "product",
+            Some(id),
+            Value::Object(ch),
+        )
+        .await?;
     }
     tx.commit().await?;
     Ok(Json(row))
 }
 
 #[derive(Serialize, FromRow)]
-pub struct Party { id: i64, name: String, email: Option<String>, phone: Option<String> }
+pub struct Party {
+    id: i64,
+    name: String,
+    email: Option<String>,
+    phone: Option<String>,
+}
 
 #[derive(Deserialize)]
-pub struct NewParty { name: String, email: Option<String>, phone: Option<String> }
+pub struct NewParty {
+    name: String,
+    email: Option<String>,
+    phone: Option<String>,
+}
 
 /// Partial update: omitted fields stay as they are; "" clears email/phone.
 #[derive(Deserialize)]
-pub struct PatchParty { name: Option<String>, email: Option<String>, phone: Option<String> }
+pub struct PatchParty {
+    name: Option<String>,
+    email: Option<String>,
+    phone: Option<String>,
+}
 
 fn check_party(name: Option<&str>, email: Option<&str>) -> Result<()> {
     if name.is_some_and(|n| n.trim().is_empty()) {

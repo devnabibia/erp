@@ -14,13 +14,21 @@ mod till;
 mod totp;
 
 use auth::Role;
-use axum::{extract::DefaultBodyLimit, middleware::{from_fn, from_fn_with_state}, routing::{get, patch, post}, Router};
+use axum::{
+    extract::DefaultBodyLimit,
+    middleware::{from_fn, from_fn_with_state},
+    routing::{get, patch, post},
+    Router,
+};
 
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
     if std::env::args().nth(1).as_deref() == Some("migrate") {
-        let url = std::env::var("MIGRATE_DATABASE_URL").or_else(|_| std::env::var("DATABASE_URL"))
-            .map_err(|_| anyhow::anyhow!("set MIGRATE_DATABASE_URL (or DATABASE_URL) for `erp migrate`"))?;
+        let url = std::env::var("MIGRATE_DATABASE_URL")
+            .or_else(|_| std::env::var("DATABASE_URL"))
+            .map_err(|_| {
+                anyhow::anyhow!("set MIGRATE_DATABASE_URL (or DATABASE_URL) for `erp migrate`")
+            })?;
         db::migrate_only(&url).await?;
         println!("migrations are up to date");
         return Ok(());
@@ -51,7 +59,10 @@ async fn main() -> anyhow::Result<()> {
         .route("/products", get(masters::list_products))
         .route("/products/:id", get(masters::get_product))
         .route("/products/by-barcode/:code", get(masters::by_barcode))
-        .route("/customers", post(masters::create_customer).get(masters::list_customers))
+        .route(
+            "/customers",
+            post(masters::create_customer).get(masters::list_customers),
+        )
         .route("/inventory", get(inventory::stock_levels))
         .route("/sales", post(pos::checkout))
         .route("/sales/mine", get(pos::list_mine))
@@ -67,17 +78,26 @@ async fn main() -> anyhow::Result<()> {
     let manager = Router::new()
         .route("/products", post(masters::create_product))
         .route("/products/:id", patch(masters::patch_product))
-        .route("/suppliers", post(masters::create_supplier).get(masters::list_suppliers))
+        .route(
+            "/suppliers",
+            post(masters::create_supplier).get(masters::list_suppliers),
+        )
         .route("/suppliers/:id", patch(masters::patch_supplier))
         .route("/customers/:id", patch(masters::patch_customer))
         .route("/customers/:id/sales", get(pos::list_by_customer))
         .route("/inventory/low-stock", get(inventory::low_stock))
         .route("/inventory/adjust", post(inventory::adjust))
-        .route("/purchase-orders", post(purchasing::create).get(purchasing::list))
+        .route(
+            "/purchase-orders",
+            post(purchasing::create).get(purchasing::list),
+        )
         .route("/purchase-orders/:id", get(purchasing::get_one))
         .route("/purchase-orders/:id/receive", post(purchasing::receive))
         .route("/sales", get(pos::list))
-        .route("/sales/:id/returns", post(returns::create).get(returns::list_for_sale))
+        .route(
+            "/sales/:id/returns",
+            post(returns::create).get(returns::list_for_sale),
+        )
         .route("/reports/summary", get(reports::summary))
         .route("/till/sessions", get(till::all))
         .route("/till/sessions/:id", get(till::detail))
@@ -98,7 +118,10 @@ async fn main() -> anyhow::Result<()> {
         .route_layer(guard(Role::Admin));
 
     let app = Router::new()
-        .route("/", get(|| async { axum::response::Html(security::INDEX_HTML) }))
+        .route(
+            "/",
+            get(|| async { axum::response::Html(security::INDEX_HTML) }),
+        )
         .route("/health", get(|| async { "ok" }))
         .route("/login", post(auth::login))
         .route("/admin/recovery", post(auth::recover_admin_password))
@@ -115,16 +138,21 @@ async fn main() -> anyhow::Result<()> {
         loop {
             let _ = sqlx::query("DELETE FROM sessions WHERE expires_at < now() OR last_seen < now() - make_interval(secs => $1)")
                 .bind(mfa::idle_secs() as f64).execute(&cleanup_db).await;
+            let _ = security::prune(&cleanup_db).await;
             tokio::time::sleep(std::time::Duration::from_secs(3600)).await;
         }
     });
 
     // Vercel assigns a per-instance PORT; BIND remains available for local/container deployments.
-    let addr = std::env::var("BIND").or_else(|_| {
-        std::env::var("PORT").map(|port| format!("0.0.0.0:{port}"))
-    }).unwrap_or_else(|_| "0.0.0.0:3000".into());
+    let addr = std::env::var("BIND")
+        .or_else(|_| std::env::var("PORT").map(|port| format!("0.0.0.0:{port}")))
+        .unwrap_or_else(|_| "0.0.0.0:3000".into());
     let listener = tokio::net::TcpListener::bind(&addr).await?;
     println!("ERP listening on http://{addr}");
-    axum::serve(listener, app.into_make_service_with_connect_info::<std::net::SocketAddr>()).await?;
+    axum::serve(
+        listener,
+        app.into_make_service_with_connect_info::<std::net::SocketAddr>(),
+    )
+    .await?;
     Ok(())
 }
