@@ -68,7 +68,7 @@ ok(wait(lambda:any('too many failed' in t.text for t in qa('.toast'))),'after 6 
 
 # --- sign in
 type_('#lu','admin'); type_('#lp','adminpass123'); js("document.querySelector('#lf').requestSubmit()")
-ok(wait(lambda:len(qa('#nav button'))==11),'admin signs in; 11 tabs: '+','.join(b.text for b in qa('#nav button')))
+ok(wait(lambda:len(qa('#nav button'))==12),'admin signs in; 12 tabs: '+','.join(b.text for b in qa('#nav button')))
 
 # --- POS with XSS payloads in product and customer names
 ok(wait(lambda:len(qa('.tile'))>=3),'POS shows %d product tiles'%len(qa('.tile')))

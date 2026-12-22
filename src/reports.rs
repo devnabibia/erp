@@ -203,6 +203,7 @@ fn csv(name: String, body: String) -> impl IntoResponse {
 
 pub async fn sales_csv(State(db): State<Db>, Query(q): Query<RangeQ>) -> Result<impl IntoResponse> {
     let (from, to, after) = resolve(&db, &q).await?;
+    #[allow(clippy::type_complexity)]
     let rows: Vec<(i64, String, String, String, String, i64, i64, i64, i64)> = sqlx::query_as(
         "SELECT s.id, s.created_at, COALESCE(u.username,''), COALESCE(c.name,''), s.payment_method, \
                 s.subtotal_cents, s.discount_cents, s.total_cents, \

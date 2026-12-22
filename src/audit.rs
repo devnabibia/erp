@@ -84,6 +84,7 @@ pub async fn list(State(db): State<Db>, Query(q): Query<AuditQ>) -> Result<Json<
         None => None,
     };
     let limit = q.limit.unwrap_or(100).clamp(1, 500);
+    #[allow(clippy::type_complexity)]
     let rows: Vec<(i64, String, Option<i64>, Option<String>, String, String, Option<i64>, String)> = sqlx::query_as(
         "SELECT id, at, user_id, username, action, entity, entity_id, details::text FROM audit_log \
          WHERE ($1::text IS NULL OR at >= $1) AND ($2::text IS NULL OR at < $2) \

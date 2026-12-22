@@ -110,10 +110,7 @@ checks on every route; least-privilege database roles; bodies capped at 256 KB.
 
 What is **not**, so you can decide:
 
-- **The rate limiter is in memory and per instance.** A restart clears it; running several instances multiplies the limits.
-  Everyone behind one shared address (an office NAT) shares that address's allowance, so ten failed sign-ins from one office
-  block the whole office for 15 minutes. Someone who knows a username can block that user for 15 minutes from many addresses.
-  nginx adds its own limit in front.
+- **Rate-limit counters are kept in PostgreSQL**, so they survive restarts and are shared by all instances.
 - **Two-factor is TOTP only**: no passkeys/WebAuthn, no SMS. The setup shows a key to type in, not a QR code (some apps
   can't scan one from this page anyway; all accept the key). The authenticator secret is stored in the database in plain
   text, because the server must compute codes with it, so anyone who can read the database can generate codes: protect

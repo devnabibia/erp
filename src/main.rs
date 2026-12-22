@@ -138,6 +138,7 @@ async fn main() -> anyhow::Result<()> {
         loop {
             let _ = sqlx::query("DELETE FROM sessions WHERE expires_at < now() OR last_seen < now() - make_interval(secs => $1)")
                 .bind(mfa::idle_secs() as f64).execute(&cleanup_db).await;
+            let _ = security::prune(&cleanup_db).await;
             tokio::time::sleep(std::time::Duration::from_secs(3600)).await;
         }
     });

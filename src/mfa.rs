@@ -190,7 +190,7 @@ pub async fn disable(
     Json(b): Json<DisableReq>,
 ) -> Result<Json<Value>> {
     let ip = crate::security::client_ip(&headers, peer);
-    if let Some(secs) = crate::security::blocked(&ip, &me.username) {
+    if let Some(secs) = crate::security::blocked(&db, &ip, &me.username).await? {
         return Err(AppError::TooMany(secs));
     }
     let phash: String = sqlx::query_scalar("SELECT password_hash FROM users WHERE id=$1")
@@ -211,7 +211,7 @@ pub async fn disable(
     let code_ok = pw_ok && consume_otp(&mut tx, me.id, &st, &b.code).await?;
     if !code_ok {
         tx.rollback().await?;
-        crate::security::record_failure(&ip, &me.username);
+        crate::security::record_failure(&db, &ip, &me.username).await?;
         if let Ok(mut c) = db.acquire().await {
             let _ = audit::log(
                 &mut c,

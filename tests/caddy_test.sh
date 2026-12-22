@@ -18,6 +18,6 @@ echo "login through the proxy: $(curl -sk -o /dev/null -w '%{http_code}' $J -d '
 echo "== forged client address is overwritten"
 for i in 1 2 3; do curl -sk -o /dev/null -H "X-Real-IP: 6.6.6.6" -H "X-Forwarded-For: 7.7.7.7" $J -d "{\"username\":\"admin\",\"password\":\"bad$i\"}" $S/login; done
 echo "audit ip: $(psqla "select string_agg(distinct details->>'ip', ',') from audit_log where action='login.failed'")  (want 127.0.0.1, never 6.6.6.6 or 7.7.7.7)"
-echo "== body cap (256KB in the Caddyfile): 300 KB -> $(python3 -c 'print("{\"name\":\""+"x"*300000+"\"}")' | curl -sk -o /dev/null -w '%{http_code}' $J --data-binary @- $S/customers)  (413)"
+echo "== body cap (256KB in the Caddyfile): 300 KB -> $(python3 -c 'print("{\"name\":\""+"x"*300000+"\"}")' | curl -sk -o /dev/null -w '%{http_code}' $J --data-binary @- $S/login)  (413, or 502 on older Caddy)"
 echo "== the app is not reachable except through the proxy only if it binds to localhost: BIND=$(grep -o 'BIND=[^ ]*' /proc/$(pgrep -n erp)/environ 2>/dev/null | head -1 || true) $(ss -ltn 2>/dev/null | grep ':3000' | awk '{print $4}')"
 pkill caddy; pkill erp

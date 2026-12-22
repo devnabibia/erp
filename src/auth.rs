@@ -182,7 +182,7 @@ pub fn check_password(pw: &str, username: &str) -> Result<()> {
 /// Records the failure for rate limiting and the audit log. A new block is itself audited once (not every blocked attempt).
 async fn reject_login(db: &Db, username: &str, user_id: Option<i64>, why: &str, ip: &str) {
     failed_login(db, username, user_id, why, ip).await;
-    if let Some(scope) = crate::security::record_failure(ip, username) {
+    if let Ok(Some(scope)) = crate::security::record_failure(db, ip, username).await {
         if let Ok(mut c) = db.acquire().await {
             let _ = audit::log_as(
                 &mut c,
@@ -211,7 +211,7 @@ pub async fn login(
         ));
     }
     let ip = crate::security::client_ip(&headers, peer);
-    if let Some(secs) = crate::security::blocked(&ip, username) {
+    if let Some(secs) = crate::security::blocked(&db, &ip, username).await? {
         return Err(AppError::TooMany(secs));
     }
     let row: Option<(i64, String, String)> =
@@ -265,7 +265,6 @@ pub async fn login(
         }
         second_factor = true;
     }
-    crate::security::record_success(&ip, username);
 
     let mut raw = [0u8; 32];
     OsRng.fill_bytes(&mut raw);
@@ -283,6 +282,7 @@ pub async fn login(
     )
     .await?;
     tx.commit().await?;
+    crate::security::record_success(&db, &ip, username).await?;
     let setup_required = !st.enabled && crate::mfa::required_for(&role);
     Ok(Json(
         serde_json::json!({ "token": token, "role": role, "expires_in_hours": 12, "mfa_setup_required": setup_required }),
@@ -510,7 +510,7 @@ pub async fn change_password(
     Json(b): Json<ChangePw>,
 ) -> Result<Json<serde_json::Value>> {
     let ip = crate::security::client_ip(&headers, peer);
-    if let Some(secs) = crate::security::blocked(&ip, &u.username) {
+    if let Some(secs) = crate::security::blocked(&db, &ip, &u.username).await? {
         return Err(AppError::TooMany(secs));
     }
     let phash: String = sqlx::query_scalar("SELECT password_hash FROM users WHERE id=$1")
@@ -522,7 +522,7 @@ pub async fn change_password(
         .await
         .unwrap_or(false);
     if !ok {
-        crate::security::record_failure(&ip, &u.username);
+        crate::security::record_failure(&db, &ip, &u.username).await?;
         if let Ok(mut c) = db.acquire().await {
             let _ = audit::log(
                 &mut c,
@@ -579,7 +579,7 @@ pub async fn recover_admin_password(
 ) -> Result<Json<serde_json::Value>> {
     // Recovery is a public endpoint: throttle guesses independently from ordinary sign-in.
     let ip = crate::security::client_ip(&headers, peer);
-    if let Some(secs) = crate::security::blocked(&ip, "admin-recovery") {
+    if let Some(secs) = crate::security::blocked(&db, &ip, "admin-recovery").await? {
         return Err(AppError::TooMany(secs));
     }
     let configured = std::env::var("ADMIN_RECOVERY_TOKEN").map_err(|_| AppError::Unauthorized)?;
@@ -597,10 +597,10 @@ pub async fn recover_admin_password(
         && configured.len() >= 32;
     if !matches {
         failed_login(&db, "admin-recovery", None, "bad recovery token", &ip).await;
-        crate::security::record_failure(&ip, "admin-recovery");
+        crate::security::record_failure(&db, &ip, "admin-recovery").await?;
         return Err(AppError::Unauthorized);
     }
-    crate::security::record_success(&ip, "admin-recovery");
+    crate::security::record_success(&db, &ip, "admin-recovery").await?;
 
     check_password(&body.password, "admin")?;
     let password = body.password.clone();
