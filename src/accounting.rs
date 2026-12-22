@@ -60,6 +60,87 @@ pub struct JournalRow {
     created_at: String,
 }
 
+/// A single side of a system-generated journal entry.
+pub struct SystemJournalLine {
+    pub account_code: &'static str,
+    pub description: Option<String>,
+    pub debit_cents: i64,
+    pub credit_cents: i64,
+}
+
+/// Post an operational event once, in the same transaction as its source record.
+/// The unique source key makes retries harmless and keeps operational events auditable.
+pub async fn post_system_journal(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    created_by: i64,
+    source_type: &str,
+    source_id: i64,
+    description: &str,
+    reference: Option<&str>,
+    lines: Vec<SystemJournalLine>,
+) -> Result<()> {
+    let existing: Option<i64> = sqlx::query_scalar(
+        "SELECT id FROM journal_entries WHERE source_type=$1 AND source_id=$2",
+    )
+    .bind(source_type)
+    .bind(source_id)
+    .fetch_optional(&mut **tx)
+    .await?;
+    if existing.is_some() {
+        return Ok(());
+    }
+    if lines.len() < 2 || lines.len() > 100 {
+        return Err(AppError::BadRequest("system journal must contain between 2 and 100 lines".into()));
+    }
+    let mut debits = 0_i64;
+    let mut credits = 0_i64;
+    for line in &lines {
+        if line.debit_cents < 0 || line.credit_cents < 0
+            || (line.debit_cents == 0) == (line.credit_cents == 0) {
+            return Err(AppError::BadRequest("invalid system journal line".into()));
+        }
+        debits = debits.checked_add(line.debit_cents)
+            .ok_or_else(|| AppError::BadRequest("system journal debit total is too large".into()))?;
+        credits = credits.checked_add(line.credit_cents)
+            .ok_or_else(|| AppError::BadRequest("system journal credit total is too large".into()))?;
+    }
+    if debits == 0 || debits != credits {
+        return Err(AppError::BadRequest("system journal is not balanced".into()));
+    }
+    let entry_id: i64 = sqlx::query_scalar(
+        "INSERT INTO journal_entries(entry_date,description,reference,created_by,source_type,source_id)
+         VALUES(CURRENT_DATE,$1,$2,$3,$4,$5) RETURNING id",
+    )
+    .bind(description)
+    .bind(reference)
+    .bind(created_by)
+    .bind(source_type)
+    .bind(source_id)
+    .fetch_one(&mut **tx)
+    .await?;
+    for line in lines {
+        let account_id: i64 = sqlx::query_scalar(
+            "SELECT id FROM gl_accounts WHERE code=$1 AND active=TRUE",
+        )
+        .bind(line.account_code)
+        .fetch_optional(&mut **tx)
+        .await?
+        .ok_or_else(|| AppError::BadRequest(format!("required ledger account {} is missing or inactive", line.account_code)))?;
+        sqlx::query(
+            "INSERT INTO journal_lines(journal_entry_id,account_id,description,debit_cents,credit_cents)
+             VALUES($1,$2,$3,$4,$5)",
+        )
+        .bind(entry_id)
+        .bind(account_id)
+        .bind(line.description)
+        .bind(line.debit_cents)
+        .bind(line.credit_cents)
+        .execute(&mut **tx)
+        .await?;
+    }
+    Ok(())
+}
+
 fn clean(value: Option<String>, max: usize) -> Option<String> {
     value.map(|s| s.trim().chars().take(max).collect::<String>())
         .filter(|s| !s.is_empty())

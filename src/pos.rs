@@ -104,6 +104,7 @@ pub async fn checkout(
         .fetch_one(&mut *tx).await?;
 
     let mut subtotal = 0i64;
+    let mut cogs_total = 0i64;
     // Lock products in a stable order so concurrent checkouts cannot deadlock or oversell.
     let mut ordered: Vec<&CartLine> = req.lines.iter().collect();
     ordered.sort_by_key(|l| l.product_id);
@@ -111,8 +112,8 @@ pub async fn checkout(
         if l.qty <= 0 {
             return Err(AppError::BadRequest("line qty must be > 0".into()));
         }
-        let (name, price): (String, i64) = sqlx::query_as(
-            "SELECT name, price_cents FROM products WHERE id=$1 AND active FOR UPDATE",
+        let (name, price, cost): (String, i64, i64) = sqlx::query_as(
+            "SELECT name, price_cents, cost_cents FROM products WHERE id=$1 AND active FOR UPDATE",
         )
         .bind(l.product_id)
         .fetch_optional(&mut *tx)
@@ -135,6 +136,10 @@ pub async fn checkout(
             .bind(sale_id).bind(l.product_id).bind(l.qty).bind(price).execute(&mut *tx).await?;
         sqlx::query("INSERT INTO stock_movements (product_id, branch_id, qty, kind, ref_id) VALUES ($1,$2,$3, 'sale', $4)")
             .bind(l.product_id).bind(branch_id).bind(-l.qty).bind(sale_id).execute(&mut *tx).await?;
+        let line_cost = cost.checked_mul(l.qty)
+            .and_then(|amount| cogs_total.checked_add(amount))
+            .ok_or_else(|| AppError::BadRequest("cost of goods sold exceeds the supported limit".into()))?;
+        cogs_total = line_cost;
         let line_total = price.checked_mul(l.qty)
             .and_then(|amount| subtotal.checked_add(amount))
             .ok_or_else(|| AppError::BadRequest("sale amount exceeds the supported limit".into()))?;
@@ -152,6 +157,51 @@ pub async fn checkout(
     .bind(sale_id)
     .execute(&mut *tx)
     .await?;
+
+    // Revenue and inventory cost are recorded atomically with the completed sale.
+    let total = subtotal - req.discount_cents;
+    let payment_account = match req.payment_method.as_str() {
+        "cash" => "1000",
+        "credit" => "1100",
+        "card" | "mobile" => "1010",
+        _ => unreachable!("payment method validated above"),
+    };
+    let mut journal_lines = Vec::new();
+    if total > 0 {
+        journal_lines.push(crate::accounting::SystemJournalLine {
+            account_code: payment_account,
+            description: Some("Sale proceeds".into()),
+            debit_cents: total,
+            credit_cents: 0,
+        });
+        journal_lines.push(crate::accounting::SystemJournalLine {
+            account_code: "4000",
+            description: Some("Sales revenue".into()),
+            debit_cents: 0,
+            credit_cents: total,
+        });
+    }
+    if cogs_total > 0 {
+        journal_lines.push(crate::accounting::SystemJournalLine {
+            account_code: "5000",
+            description: Some("Cost of goods sold".into()),
+            debit_cents: cogs_total,
+            credit_cents: 0,
+        });
+        journal_lines.push(crate::accounting::SystemJournalLine {
+            account_code: "1200",
+            description: Some("Inventory relieved".into()),
+            debit_cents: 0,
+            credit_cents: cogs_total,
+        });
+    }
+    if journal_lines.len() >= 2 {
+        let reference = format!("sale:{sale_id}");
+        crate::accounting::post_system_journal(
+            &mut tx, user.id, "sale", sale_id, &format!("Sale #{sale_id}"),
+            Some(&reference), journal_lines,
+        ).await?;
+    }
     tx.commit().await?; // dropping tx on any early return rolls everything back
     Ok(Json(load(&db, sale_id).await?))
 }

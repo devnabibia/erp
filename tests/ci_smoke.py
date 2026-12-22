@@ -76,4 +76,25 @@ trial = request("/reports/trial-balance", token=token)
 if not isinstance(trial, list) or sum(x["debits_cents"] for x in trial) != sum(x["credits_cents"] for x in trial):
     raise SystemExit("trial balance is not balanced")
 
-print("PASS: health, login, restricted-role reads, balanced journal posting and trial balance")
+# Operational posting: a bank-paid expense must create a balanced system journal
+# in the same database transaction as the expense.
+expense_amount = 4321
+expense = request("/expenses", "POST", {
+    "category": "CI test",
+    "description": "CI automatic ledger posting",
+    "amount_cents": expense_amount,
+    "payment_method": "bank",
+    "reference": "CI-AUTO-LEDGER",
+}, token=token)
+if not expense.get("id"):
+    raise SystemExit(f"expense creation failed: {expense!r}")
+entries = request("/journal-entries?limit=500", token=token)
+auto_entry = next((entry for entry in entries
+                   if entry.get("description") == "Expense: CI automatic ledger posting"), None)
+if not auto_entry or auto_entry.get("debit_cents") != expense_amount or auto_entry.get("credit_cents") != expense_amount:
+    raise SystemExit(f"expense was not automatically journal-posted: {auto_entry!r}")
+trial = request("/reports/trial-balance", token=token)
+if sum(x["debits_cents"] for x in trial) != sum(x["credits_cents"] for x in trial):
+    raise SystemExit("trial balance became unbalanced after operational posting")
+
+print("PASS: health, login, restricted-role reads, manual and automatic balanced journal posting, trial balance")

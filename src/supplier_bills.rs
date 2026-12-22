@@ -41,6 +41,22 @@ pub async fn create(State(db):State<Db>,Extension(me):Extension<AuthUser>,Json(r
         .bind(req.purchase_order_id).fetch_one(&mut *tx).await?;
     let id:i64=sqlx::query_scalar("INSERT INTO supplier_bills(purchase_order_id,supplier_id,due_date,total_cents,created_by) VALUES($1,$2,$3::date,$4,$5) RETURNING id")
         .bind(req.purchase_order_id).bind(supplier_id).bind(&req.due_date).bind(total).bind(me.id).fetch_one(&mut *tx).await?;
+    if total > 0 {
+        let reference_key = format!("supplier-bill:{id}");
+        crate::accounting::post_system_journal(
+            &mut tx, me.id, "supplier_bill", id, &format!("Supplier bill #{id}"),
+            Some(&reference_key), vec![
+                crate::accounting::SystemJournalLine {
+                    account_code: "1200", description: Some("Inventory received".into()),
+                    debit_cents: total, credit_cents: 0,
+                },
+                crate::accounting::SystemJournalLine {
+                    account_code: "2000", description: Some("Accounts payable".into()),
+                    debit_cents: 0, credit_cents: total,
+                },
+            ],
+        ).await?;
+    }
     let row=sqlx::query_as::<_,BillRow>(&format!("{SELECT_BILLS} WHERE b.id=$1 GROUP BY b.id,s.name"))
         .bind(id).fetch_one(&mut *tx).await?;
     audit::log(&mut tx,Some(&me),"supplier_bill.create","supplier_bill",Some(id),json!({
@@ -90,13 +106,35 @@ pub async fn add_payment(State(db):State<Db>,Extension(me):Extension<AuthUser>,P
         Some(crate::till::open_session_id_shared(&mut *tx, me.id).await?
             .ok_or_else(|| AppError::Conflict("open a till before recording a cash supplier payment".into()))?)
     } else { None };
-    sqlx::query("INSERT INTO supplier_bill_payments(bill_id,amount_cents,payment_method,reference,paid_by) VALUES($1,$2,$3,$4,$5)")
-        .bind(id).bind(req.amount_cents).bind(&req.payment_method).bind(&reference).bind(me.id).execute(&mut *tx).await?;
+    let payment_id: i64 = sqlx::query_scalar(
+        "INSERT INTO supplier_bill_payments(bill_id,amount_cents,payment_method,reference,paid_by)
+         VALUES($1,$2,$3,$4,$5) RETURNING id")
+        .bind(id).bind(req.amount_cents).bind(&req.payment_method).bind(&reference).bind(me.id)
+        .fetch_one(&mut *tx).await?;
     if let Some(session_id) = cash_session_id {
         sqlx::query("INSERT INTO cash_movements (session_id,user_id,amount_cents,reason) VALUES ($1,$2,$3,$4)")
             .bind(session_id).bind(me.id).bind(-req.amount_cents).bind(format!("Supplier bill #{} payment", id))
             .execute(&mut *tx).await?;
     }
+    let payment_account = match req.payment_method.as_str() {
+        "cash" => "1000",
+        "card" | "mobile" | "bank" => "1010",
+        _ => unreachable!("payment method validated above"),
+    };
+    let reference_key = format!("supplier-bill-payment:{payment_id}");
+    crate::accounting::post_system_journal(
+        &mut tx, me.id, "supplier_bill_payment", payment_id,
+        &format!("Payment for supplier bill #{id}"), Some(&reference_key), vec![
+            crate::accounting::SystemJournalLine {
+                account_code: "2000", description: Some("Accounts payable settled".into()),
+                debit_cents: req.amount_cents, credit_cents: 0,
+            },
+            crate::accounting::SystemJournalLine {
+                account_code: payment_account, description: Some("Supplier payment".into()),
+                debit_cents: 0, credit_cents: req.amount_cents,
+            },
+        ],
+    ).await?;
     audit::log(&mut tx,Some(&me),"supplier_bill.payment","supplier_bill",Some(id),json!({
         "amount_cents":req.amount_cents,"payment_method":req.payment_method,"reference":reference
     })).await?;

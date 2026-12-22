@@ -51,6 +51,25 @@ pub async fn create(State(db): State<Db>, Extension(u): Extension<AuthUser>, Jso
             .bind(session_id).bind(u.id).bind(-b.amount_cents).bind(format!("Expense: {}", description))
             .execute(&mut *tx).await?;
     }
+    let payment_account = match b.payment_method.as_str() {
+        "cash" => "1000",
+        "card" | "mobile" | "bank" => "1010",
+        _ => unreachable!("payment method validated above"),
+    };
+    let reference_key = format!("expense:{}", e.id);
+    crate::accounting::post_system_journal(
+        &mut tx, u.id, "business_expense", e.id, &format!("Expense: {}", e.description),
+        Some(&reference_key), vec![
+            crate::accounting::SystemJournalLine {
+                account_code: "6000", description: Some(e.category.clone()),
+                debit_cents: e.amount_cents, credit_cents: 0,
+            },
+            crate::accounting::SystemJournalLine {
+                account_code: payment_account, description: Some("Expense payment".into()),
+                debit_cents: 0, credit_cents: e.amount_cents,
+            },
+        ],
+    ).await?;
     audit::log(&mut tx, Some(&u), "expense.create", "business_expense", Some(e.id), json!({
         "category":e.category,"amount_cents":e.amount_cents,"payment_method":e.payment_method,"reference":e.reference
     })).await?;
