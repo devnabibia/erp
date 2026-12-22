@@ -402,18 +402,19 @@ async function download(path,name){
   a.href=url;a.download=name;document.body.append(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(url),1000);
 }
 async function reportsV(){
-  V().innerHTML=`<div class="card"><div class="cols"><label>From<input type="date" id="rf"></label><label>To<input type="date" id="rt"></label></div>
+  branchList=(await api('/branches')).filter(b=>b.active);
+  V().innerHTML=`<div class="card"><div class="cols"><label>Branch<select id="report-branch"><option value="">All branches</option>${branchList.map(b=>`<option value="${b.id}">${esc(b.name)}</option>`).join('')}</select></label><label>From<input type="date" id="rf"></label><label>To<input type="date" id="rt"></label></div>
    <div class="qk"><button class="sm" data-k="0">Today</button><button class="sm" data-k="6">Last 7 days</button><button class="sm" data-k="29">Last 30 days</button><button class="sm" data-k="m">This month</button>
    <button class="sm" id="dls">Download sales CSV</button><button class="sm" id="dli">Download inventory CSV</button></div></div><div id="rep"></div>`;
   const load=async()=>{
     try{
-      const r=await api('/reports/range?from='+encodeURIComponent($('#rf').value)+'&to='+encodeURIComponent($('#rt').value));
+      const branch=$('#report-branch').value;const r=await api('/reports/range?from='+encodeURIComponent($('#rf').value)+'&to='+encodeURIComponent($('#rt').value)+(branch?'&branch_id='+branch:''));
       $('#rf').value=r.from;$('#rt').value=r.to;draw(r)}catch(e){toast(e.message,1)}};
   const set=(f,t)=>{$('#rf').value=f;$('#rt').value=t;load()};
   document.querySelectorAll('[data-k]').forEach(b=>b.onclick=()=>{const today=isoDay(new Date()),k=b.dataset.k;
     set(k==='m'?today.slice(0,8)+'01':isoDay(new Date(Date.now()-(+k)*864e5)),today)});
-  $('#rf').onchange=load;$('#rt').onchange=load;
-  $('#dls').onclick=()=>download('/reports/export/sales.csv?from='+$('#rf').value+'&to='+$('#rt').value,'sales_'+$('#rf').value+'_'+$('#rt').value+'.csv').catch(e=>toast(e.message,1));
+  $('#rf').onchange=load;$('#rt').onchange=load;$('#report-branch').onchange=load;
+  $('#dls').onclick=()=>download('/reports/export/sales.csv?from='+$('#rf').value+'&to='+$('#rt').value+($('#report-branch').value?'&branch_id='+$('#report-branch').value:''),'sales_'+$('#rf').value+'_'+$('#rt').value+'.csv').catch(e=>toast(e.message,1));
   $('#dli').onclick=()=>download('/reports/export/inventory.csv','inventory.csv').catch(e=>toast(e.message,1));
   load();
 }
