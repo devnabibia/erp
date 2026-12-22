@@ -201,7 +201,7 @@ function otpView(u,p){
   $('#of').onsubmit=async e=>{e.preventDefault();const b=$('#of button.pri');b.disabled=true;b.textContent='Verifying...';try{finishLogin(await loginRequest({username:u,password:p,otp:$('#lo').value.trim()}),u)}catch(x){toast(x.message,1)}finally{b.disabled=false;b.textContent='Sign in'}};
 }
 
-const tabs=[['dash','Overview',2,dash],['pos','POS',1,pos],['tx','Transactions',1,transactions],['till','Shifts',1,till],['stock','Stock',1,stockV],['branches','Branches',2,branchesV],['buy','Purchasing',2,buy],['expenses','Expenses',2,expensesV],['invoices','Invoices',2,invoicesV],['bills','Supplier Bills',2,supplierBillsV],['ret','Returns',2,ret],['contacts','Contacts',2,contacts],['users','Users',3,usersV],['audit','Audit',3,auditV],['acct','Account',1,acct],['reports','Reports',2,reportsV]];
+const tabs=[['dash','Overview',2,dash],['pos','POS',1,pos],['tx','Transactions',1,transactions],['till','Shifts',1,till],['stock','Stock',1,stockV],['branches','Branches',2,branchesV],['buy','Purchasing',2,buy],['expenses','Expenses',2,expensesV],['ret','Returns',2,ret],['contacts','Contacts',2,contacts],['users','Users',3,usersV],['audit','Audit',3,auditV],['acct','Account',1,acct],['reports','Reports',2,reportsV]];
 function appView(initialTab='pos'){
   loadHeldCarts();
   $('#app').innerHTML=`<header><div class="brand-lockup"><span class="brand-mark" aria-hidden="true">N</span><span class="brand-name"><strong>Nabibia One</strong><small>BUSINESS MANAGEMENT</small></span></div><nav id="nav"></nav><span class="who">${esc(user)} · ${esc(role)}</span><button class="ghost" id="out">Sign out</button></header><main id="view"></main><footer class="brand-footer">developed by <b>Nabibia Systems</b></footer>`;
@@ -492,10 +492,26 @@ async function dash(){
 
 /* ---------- Purchasing ---------- */
 async function buy(){
+  V().innerHTML=`<div class="card"><div class="qk" aria-label="Purchasing sections">
+    <button class="sm" type="button" data-purchase-section="orders">Purchase orders</button>
+    <button class="sm" type="button" data-purchase-section="invoices">Customer invoices</button>
+    <button class="sm" type="button" data-purchase-section="bills">Supplier bills</button>
+  </div></div><div id="purchase-content"></div>`;
+  const select=section=>{
+    document.querySelectorAll('[data-purchase-section]').forEach(b=>b.classList.toggle('on',b.dataset.purchaseSection===section));
+    if(section==='invoices')invoicesV();
+    else if(section==='bills')supplierBillsV();
+    else buyOrders();
+  };
+  document.querySelectorAll('[data-purchase-section]').forEach(b=>b.onclick=()=>select(b.dataset.purchaseSection));
+  select('orders');
+}
+function purchaseContent(){return $('#purchase-content')||V();}
+async function buyOrders(){
   const [sup,p,pos_,branches]=await Promise.all([api('/suppliers'),api('/products'),api('/purchase-orders'),api('/branches')]);
   branchList=branches.filter(b=>b.active);
   prods=p;const S=Object.fromEntries(sup.map(s=>[s.id,s.name]));
-  V().innerHTML=`<div class="cols"><form class="card" id="sf"><h3>New supplier</h3><label>Name<input id="s1" required></label><label>Email<input id="s2" type="email"></label><button class="pri">Add supplier</button></form>
+  $('#purchase-content').innerHTML=`<div class="cols"><form class="card" id="sf"><h3>New supplier</h3><label>Name<input id="s1" required></label><label>Email<input id="s2" type="email"></label><button class="pri">Add supplier</button></form>
   <div class="card"><h3>New purchase order</h3><label>Supplier<select id="o1">${sup.map(s=>`<option value="${s.id}">${esc(s.name)}</option>`).join('')}</select></label>
   <label>Product<select id="o2">${p.map(x=>`<option value="${x.id}">${esc(x.name)}</option>`).join('')}</select></label>
   <label>Quantity<input id="o3" type="number" min="1" value="1"></label><label>Unit cost<input id="o4" type="number" min="0" step="0.01" value="0"></label>
@@ -684,7 +700,7 @@ async function invoicesV(){
   const data=await Promise.all([api('/invoices'),api('/sales'),api('/customers')]),rows=data[0],sales=data[1],customers=data[2];
   const billed=new Set(rows.map(x=>x.sale_id)),names=Object.fromEntries(customers.map(x=>[x.id,x.name]));
   const eligible=sales.filter(x=>x.payment_method==='credit'&&x.customer_id&&!billed.has(x.id)),today=new Date().toISOString().slice(0,10);
-  V().innerHTML='<div class="cols"><form class="card" id="invoice-form"><h3>Create customer invoice</h3><label>Unbilled credit sale<select id="invoice-sale" '+(eligible.length?'':'disabled')+'>'+
+  purchaseContent().innerHTML='<div class="cols"><form class="card" id="invoice-form"><h3>Create customer invoice</h3><label>Unbilled credit sale<select id="invoice-sale" '+(eligible.length?'':'disabled')+'>'+
     (eligible.map(x=>'<option value="'+x.id+'">Sale #'+x.id+' · '+esc(names[x.customer_id]||('Customer '+x.customer_id))+' · '+money(x.total_cents)+'</option>').join('')||'<option value="">No unbilled credit sales</option>')+
     '</select></label><label>Due date<input id="invoice-due" type="date" value="'+today+'" required></label><button class="pri" '+(eligible.length?'':'disabled')+'>Create invoice</button><p class="mut">Credit sales must be linked to a customer at checkout.</p></form>'+
     '<div class="card"><h3>Customer invoices ('+rows.length+')</h3><table><tr><th>#</th><th>Customer</th><th>Due</th><th>Status</th><th class="num">Total</th><th class="num">Balance</th><th></th></tr>'+
@@ -703,7 +719,7 @@ async function supplierBillsV(){
   const data=await Promise.all([api('/supplier-bills'),api('/purchase-orders'),api('/suppliers')]),rows=data[0],orders=data[1],suppliers=data[2];
   const billed=new Set(rows.map(x=>x.purchase_order_id)),names=Object.fromEntries(suppliers.map(x=>[x.id,x.name]));
   const eligible=orders.filter(x=>x.status==='received'&&!billed.has(x.id)),today=new Date().toISOString().slice(0,10);
-  V().innerHTML='<div class="cols"><form class="card" id="bill-form"><h3>Create supplier bill</h3><label>Received purchase order<select id="bill-order" '+(eligible.length?'':'disabled')+'>'+
+  purchaseContent().innerHTML='<div class="cols"><form class="card" id="bill-form"><h3>Create supplier bill</h3><label>Received purchase order<select id="bill-order" '+(eligible.length?'':'disabled')+'>'+
     (eligible.map(x=>'<option value="'+x.id+'">PO #'+x.id+' · '+esc(names[x.supplier_id]||('Supplier '+x.supplier_id))+'</option>').join('')||'<option value="">No unbilled received orders</option>')+
     '</select></label><label>Due date<input id="bill-due" type="date" value="'+today+'" required></label><button class="pri" '+(eligible.length?'':'disabled')+'>Create supplier bill</button></form>'+
     '<div class="card"><h3>Supplier bills ('+rows.length+')</h3><table><tr><th>#</th><th>Supplier</th><th>Due</th><th>Status</th><th class="num">Total</th><th class="num">Balance</th><th></th></tr>'+
