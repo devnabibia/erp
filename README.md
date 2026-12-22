@@ -149,3 +149,17 @@ A SQLite version (zero setup, single file) is kept in `erp-rs-sqlite.zip`.
 
 Next major work: tenant isolation and per-business provisioning, tax handling, a general ledger/accounting module,
 automated backups and restore drills, and optional offline-capable POS workflows.
+
+
+## General ledger (manager)
+
+The general-ledger foundation provides a starter chart of accounts and immutable, balanced journal posting. Amounts use integer cents.
+
+- `GET /accounts` lists the chart of accounts; `POST /accounts` creates an account. Account types are `asset`, `liability`, `equity`, `income` and `expense`.
+- `GET /journal-entries` lists posted entries; `GET /journal-entries/:id` returns the entry and its lines.
+- `POST /journal-entries` posts a journal only when it has 2–100 valid lines and total debits equal total credits. Posted entries are not editable through the API.
+- `GET /reports/trial-balance` returns debit, credit and natural-balance totals per account.
+
+The starter accounts include cash, bank, receivables, inventory, payables, owner equity, sales revenue, other income, cost of goods sold and operating expenses. They are templates, not a substitute for reviewing a business's actual chart of accounts.
+
+**Important scope limit:** this is a manual ledger foundation. Existing sales, stock, purchases, expenses, customer invoices and supplier bills are not yet automatically posted to it. Do not use the trial balance as a complete statutory financial statement until those integrations, opening balances, tax treatment and reconciliation workflows are implemented and verified.

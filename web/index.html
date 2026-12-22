@@ -758,9 +758,10 @@ async function supplierBillDetail(id){
 
 async function reportsV(){
   branchList=(await api('/branches')).filter(b=>b.active);
-  V().innerHTML=`<div class="card"><div class="cols"><label>Branch<select id="report-branch"><option value="">All branches</option>${branchList.map(b=>`<option value="${b.id}">${esc(b.name)}</option>`).join('')}</select></label><label>From<input type="date" id="rf"></label><label>To<input type="date" id="rt"></label></div>
+  V().innerHTML=`<div class="card"><div class="qk"><button class="sm" id="ledger-toggle" type="button">Open accounting</button></div><div class="cols"><label>Branch<select id="report-branch"><option value="">All branches</option>${branchList.map(b=>`<option value="${b.id}">${esc(b.name)}</option>`).join('')}</select></label><label>From<input type="date" id="rf"></label><label>To<input type="date" id="rt"></label></div>
    <div class="qk"><button class="sm" data-k="0">Today</button><button class="sm" data-k="6">Last 7 days</button><button class="sm" data-k="29">Last 30 days</button><button class="sm" data-k="m">This month</button>
-   <button class="sm" id="dls">Download sales CSV</button><button class="sm" id="dli">Download inventory CSV</button></div></div><div id="rep"></div>`;
+   <button class="sm" id="dls">Download sales CSV</button><button class="sm" id="dli">Download inventory CSV</button></div></div><div id="rep"></div><div id="ledger-panel" hidden></div>`;
+  $('#ledger-toggle').onclick=()=>{const panel=$('#ledger-panel');panel.hidden=!panel.hidden;if(!panel.hidden){panel.scrollIntoView({behavior:'smooth',block:'start'});loadLedger()}};
   const load=async()=>{
     try{
       const branch=$('#report-branch').value;const r=await api('/reports/range?from='+encodeURIComponent($('#rf').value)+'&to='+encodeURIComponent($('#rt').value)+(branch?'&branch_id='+branch:''));
@@ -773,6 +774,28 @@ async function reportsV(){
   $('#dli').onclick=()=>download('/reports/export/inventory.csv'+($('#report-branch').value?'?branch_id='+$('#report-branch').value:''),'inventory.csv').catch(e=>toast(e.message,1));
   load();
 }
+async function loadLedger(){
+  const panel=$('#ledger-panel');if(!panel)return;
+  panel.innerHTML='<div class="card"><p class="mut">Loading accounting data…</p></div>';
+  try{
+    const [accounts,journals,trial]=await Promise.all([api('/accounts'),api('/journal-entries?limit=100'),api('/reports/trial-balance')]);
+    const moneyInput=v=>{const n=Number(v);return Number.isSafeInteger(n)&&n>0?Math.round(n*100):0};
+    const cash=v=>money(Number(v)||0);
+    const options=accounts.filter(a=>a.active).map(a=>'<option value="'+a.id+'">'+esc(a.code+' · '+a.name)+'</option>').join('');
+    const typeLabel=t=>({asset:'Asset',liability:'Liability',equity:'Equity',income:'Income',expense:'Expense'}[t]||t);
+    panel.innerHTML=`<div class="card"><h3>Accounting · General ledger</h3><p class="mut">Amounts are entered in KSh and stored as integer cents. Posted journal entries cannot be edited.</p>
+      <div class="cols"><div><h3>Chart of accounts</h3><table><tr><th>Code</th><th>Account</th><th>Type</th><th>Balance</th></tr>${trial.map(a=>'<tr><td>'+esc(a.code)+'</td><td>'+esc(a.name)+'</td><td>'+typeLabel(a.account_type)+'</td><td>'+cash(a.balance_cents)+'</td></tr>').join('')}</table></div>
+      <form id="ledger-account-form"><h3>Add account</h3><label>Code<input name="code" maxlength="20" required></label><label>Name<input name="name" maxlength="120" required></label><label>Type<select name="account_type"><option value="asset">Asset</option><option value="liability">Liability</option><option value="equity">Equity</option><option value="income">Income</option><option value="expense">Expense</option></select></label><button class="sm pri">Add account</button></form></div>
+      <form id="ledger-journal-form" class="card"><h3>Post journal entry</h3><div class="cols"><label>Date<input name="entry_date" type="date" value="${isoDay(new Date())}" required></label><label>Description<input name="description" maxlength="500" required></label><label>Reference<input name="reference" maxlength="120"></label></div>
+      <div class="cols"><label>Debit account<select name="debit_account">${options}</select></label><label>Credit account<select name="credit_account">${options}</select></label><label>Amount (KSh)<input name="amount" type="number" min="0.01" step="0.01" required></label></div><button class="pri">Post balanced entry</button></form>
+      <h3>Recent journal entries</h3><table><tr><th>Date</th><th>Description</th><th>Reference</th><th>Debits</th><th>Credits</th><th></th></tr>${journals.map(j=>'<tr><td>'+esc(j.entry_date)+'</td><td>'+esc(j.description)+'</td><td>'+esc(j.reference||'—')+'</td><td>'+cash(j.debit_cents)+'</td><td>'+cash(j.credit_cents)+'</td><td><button class="sm" data-ledger-entry="'+j.id+'">View</button></td></tr>').join('')||'<tr><td colspan="6" class="mut">No journal entries yet</td></tr>'}</table><div id="ledger-entry-detail"></div>
+      <p class="mut">Trial balance totals: debits ${cash(trial.reduce((s,a)=>s+a.debits_cents,0))} · credits ${cash(trial.reduce((s,a)=>s+a.credits_cents,0))}. These should match.</p></div>`;
+    $('#ledger-account-form').onsubmit=async e=>{e.preventDefault();const form=e.currentTarget;const data=Object.fromEntries(new FormData(form));try{await api('/accounts',{method:'POST',body:data});toast('Account created');await loadLedger()}catch(x){toast(x.message,1)}};
+    $('#ledger-journal-form').onsubmit=async e=>{e.preventDefault();const form=e.currentTarget;const data=Object.fromEntries(new FormData(form));const amount=moneyInput(data.amount);if(!amount)return toast('Enter a valid positive amount.',1);if(data.debit_account===data.credit_account)return toast('Choose two different accounts.',1);const b=form.querySelector('button[type="submit"],button:not([type])');b.disabled=true;try{await api('/journal-entries',{method:'POST',body:{entry_date:data.entry_date,description:data.description,reference:data.reference||null,lines:[{account_id:+data.debit_account,debit_cents:amount,credit_cents:0},{account_id:+data.credit_account,debit_cents:0,credit_cents:amount}]}});toast('Journal entry posted');await loadLedger()}catch(x){toast(x.message,1);b.disabled=false}};
+    panel.querySelectorAll('[data-ledger-entry]').forEach(b=>b.onclick=async()=>{try{const r=await api('/journal-entries/'+b.dataset.ledgerEntry);const e=r.entry;$('#ledger-entry-detail').innerHTML='<div class="card"><h3>Journal #'+e.id+' · '+esc(e.description)+'</h3><table><tr><th>Account</th><th>Line description</th><th>Debit</th><th>Credit</th></tr>'+r.lines.map(l=>'<tr><td>'+esc(l.account_code+' · '+l.account_name)+'</td><td>'+esc(l.description||'—')+'</td><td>'+cash(l.debit_cents)+'</td><td>'+cash(l.credit_cents)+'</td></tr>').join('')+'</table></div>'}catch(x){toast(x.message,1)}});
+  }catch(e){panel.innerHTML='<div class="card"><h3>Accounting could not be loaded</h3><p class="mut">'+esc(e.message)+'</p><button class="sm" id="ledger-retry">Retry</button></div>';$('#ledger-retry').onclick=loadLedger}
+}
+
 function draw(r){
   const t=r.totals,st=(l,v)=>`<div class="stat"><span>${l}</span><b>${v}</b></div>`;
   const max=Math.max(1,...r.daily.map(d=>Math.abs(d.net_cents)));
