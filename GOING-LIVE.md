@@ -16,7 +16,7 @@
    `REQUIRE_MFA=admin,manager` so privileged accounts cannot skip it.
 5. **Backups on a timer** (`deploy/erp-backup.*`), copied off the machine, plus the weekly restore test
    (`deploy/erp-verify-restore.*`). Do one manual restore drill before you rely on any of it.
-6. **Watch it**: `GET /health` checks database connectivity and required schema (including partial purchase receiving); it returns HTTP 503 until the database is migrated. Also monitor failed systemd units (backup and restore-test failures must reach a human), disk space, and PostgreSQL itself.
+6. **Watch it**: `GET /health` is a liveness check for the HTTP process. `GET /ready` checks database connectivity and the required schema (including partial purchase receiving), returning HTTP 503 until migrations are current. Use `/ready` for operator checks; switch the platform health-check path to `/ready` only after a deployment migration step is configured. Also monitor failed systemd units (backup and restore-test failures must reach a human), disk space, and PostgreSQL itself.
 
 ## Database roles
 
@@ -40,6 +40,23 @@ refused, and the full UI suites pass running as `erp_app`.) Upgrades: `erp migra
 does this), then the new binary starts. Re-run `db-roles.sql` after an upgrade only if you want to be sure; new tables are
 granted automatically.
 
+## Render deployment
+
+For the Render web service, configure these settings after creating the database roles above:
+
+- **Build command:** `cargo build --release`
+- **Start command:** `sh scripts/render-start.sh`
+- **Health check path:** `/health` (process liveness). Check `/ready` separately to confirm database readiness.
+
+Set these two secret environment variables on the Render service:
+
+- `MIGRATE_DATABASE_URL`: schema-owner connection string. Used only by the migration command.
+- `APP_DATABASE_URL`: restricted `erp_app` connection string. Used by the running web process.
+
+The start script refuses to run if either variable is missing. It applies pending SQLx migrations with the owner connection, then starts the web server using the restricted app connection. Do not point both variables at the same superuser or table-owner credentials. Keep the existing `DATABASE_URL` only as a temporary compatibility fallback; after verifying the new configuration, remove it so the app cannot silently fall back to owner privileges.
+
+After changing the Render start command and variables, wait for the deployment to finish, then verify both `https://<service-host>/health` and `https://<service-host>/ready` return HTTP 200. If `/ready` returns 503, inspect migration logs and do not open the system to business transactions.
+
 ## Backups and restore
 
     DATABASE_URL=postgres://erp_backup:...@host/erp BACKUP_DIR=/var/backups/erp ./scripts/backup.sh
@@ -57,7 +74,7 @@ granted automatically.
   keep them on encrypted storage or encrypt them (age, gpg) before they leave.
 - Restore point: you lose at most the time since the last backup (daily by default). For continuous protection use
   PostgreSQL WAL archiving / point-in-time recovery; that is not set up here.
-- After a restore, start the app against the restored database; a newer binary applies any missing migrations itself.
+- After a restore, run `MIGRATE_DATABASE_URL=... erp migrate` as the schema owner before starting the app. The web server deliberately does not apply migrations at startup; start it only after the migration command succeeds.
 
 ## Two-factor authentication and sessions
 
