@@ -38,10 +38,19 @@ pub async fn create(State(db): State<Db>, Extension(u): Extension<AuthUser>, Jso
     }
     let reference = clean(b.reference, 120);
     let mut tx = db.begin().await?;
+    let cash_session_id = if b.payment_method == "cash" {
+        Some(crate::till::open_session_id_shared(&mut *tx, u.id).await?
+            .ok_or_else(|| AppError::Conflict("open a till before recording a cash expense".into()))?)
+    } else { None };
     let e = sqlx::query_as::<_, Expense>(&format!(
         "INSERT INTO business_expenses(user_id,category,description,amount_cents,payment_method,reference)          VALUES($1,$2,$3,$4,$5,$6) RETURNING id,user_id,(SELECT username FROM users WHERE id=$1) AS username,category,description,amount_cents,payment_method,reference,created_at"))
         .bind(u.id).bind(category).bind(description).bind(b.amount_cents).bind(&b.payment_method).bind(&reference)
         .fetch_one(&mut *tx).await?;
+    if let Some(session_id) = cash_session_id {
+        sqlx::query("INSERT INTO cash_movements (session_id,user_id,amount_cents,reason) VALUES ($1,$2,$3,$4)")
+            .bind(session_id).bind(u.id).bind(-b.amount_cents).bind(format!("Expense: {}", description))
+            .execute(&mut *tx).await?;
+    }
     audit::log(&mut tx, Some(&u), "expense.create", "business_expense", Some(e.id), json!({
         "category":e.category,"amount_cents":e.amount_cents,"payment_method":e.payment_method,"reference":e.reference
     })).await?;
