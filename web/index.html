@@ -195,12 +195,13 @@ async function charge(){
 
 /* ---------- Stock ---------- */
 async function stockV(){
-  const [inv,branches]=await Promise.all([api('/inventory'),api('/branches')]);
+  const [branches,pr,movements]=await Promise.all([api('/branches'),isMgr()?api('/products'):Promise.resolve([]),isMgr()?api('/inventory/movements'):Promise.resolve([])]);
   branchList=branches.filter(b=>b.active);
-  const pr=isMgr()?await api('/products'):[];
-  const movements=isMgr()?await api('/inventory/movements'):[ ];
-  let h=`<div class="card"><table><tr><th>SKU</th><th>Product</th><th class="num">On hand</th><th class="num">Reorder at</th></tr>`+
-   inv.map(i=>`<tr class="${i.on_hand<=i.reorder_level?'low':''}"><td>${esc(i.sku)}</td><td>${esc(i.name)}</td><td class="num">${i.on_hand}</td><td class="num">${i.reorder_level}</td></tr>`).join('')+`</table></div>`;
+  const initialBranch=branchList[0]?.id||1;
+  let inv=await api('/branches/'+initialBranch+'/stock');
+  const stockTable=rows=>`<table><tr><th>SKU</th><th>Product</th><th class="num">On hand</th><th class="num">Reorder at</th></tr>`+
+   rows.map(i=>`<tr class="${i.on_hand<=i.reorder_level?'low':''}"><td>${esc(i.sku)}</td><td>${esc(i.name)}</td><td class="num">${i.on_hand}</td><td class="num">${i.reorder_level}</td></tr>`).join('')+`</table>`;
+  let h=`<div class="card"><label>Stock branch<select id="stock-branch">${branchList.map(b=>`<option value="${b.id}" ${b.id===initialBranch?'selected':''}>${esc(b.name)}</option>`).join('')}</select></label><div id="stock-table">${stockTable(inv)}</div></div>`;
   if(isMgr())h+=`<div class="cols"><form class="card" id="pf"><h3>New product</h3>
     <label>SKU<input id="p1" required></label><label>Name<input id="p2" required></label>
     <label>Price<input id="p3" type="number" step="0.01" min="0" required></label>
@@ -208,7 +209,7 @@ async function stockV(){
     <label>Barcode (optional)<input id="p5"></label><button class="pri">Add product</button></form>
     <form class="card" id="af"><h3>Adjust stock</h3>
     <label>Branch<select id="a0">${branchList.map(b=>`<option value="${b.id}">${esc(b.name)}</option>`).join('')}</select></label>
-    <label>Product<select id="a1">${inv.map(i=>`<option value="${i.id}">${esc(i.name)}</option>`).join('')}</select></label>
+    <label>Product<select id="a1">${pr.filter(p=>p.active).map(p=>`<option value="${p.id}">${esc(p.name)}</option>`).join('')}</select></label>
     <label>Quantity (negative to remove)<input id="a2" type="number" step="1" required></label>
     <label>Note<input id="a3"></label><button class="pri">Apply</button></form>
     <form class="card" id="ef"><h3>Edit product</h3>
@@ -218,6 +219,7 @@ async function stockV(){
     <label><input id="e6" type="checkbox" style="width:auto"> Active (sellable)</label><button class="pri">Save changes</button></form></div>`;
   if(isMgr())h+=`<div class="card"><h3>Stock movement history</h3><p class="mut">Latest 100 entries from purchases, sales, returns and manual adjustments.</p><table><tr><th>Date (UTC)</th><th>Product</th><th>Branch</th><th>Type</th><th class="num">Quantity</th><th>Reference</th><th>Note</th></tr>${movements.map(m=>`<tr><td>${esc(m.created_at)}</td><td>${esc(m.name)} <span class="mut">${esc(m.sku)}</span></td><td>${esc(m.branch)}</td><td>${esc(m.kind)}</td><td class="num">${m.qty>0?'+':''}${m.qty}</td><td>${m.ref_id??'—'}</td><td>${esc(m.note||'')}</td></tr>`).join('')||'<tr><td colspan="7" class="mut">No stock movements yet</td></tr>'}</table></div>`;
   V().innerHTML=h;
+  $('#stock-branch').onchange=async()=>{try{const rows=await api('/branches/'+$('#stock-branch').value+'/stock');$('#stock-table').innerHTML=stockTable(rows)}catch(e){toast(e.message,1)}};
   if(isMgr()){
     $('#pf').onsubmit=async e=>{e.preventDefault();try{await api('/products',{method:'POST',body:{sku:$('#p1').value,name:$('#p2').value,price_cents:cents($('#p3').value),reorder_level:+$('#p4').value||0,barcode:$('#p5').value||null}});toast('Product added');stockV()}catch(x){toast(x.message,1)}};
     const fillE=()=>{const p=pr.find(x=>x.id===+$('#e1').value);if(!p)return;$('#e2').value=p.name;$('#e3').value=(p.price_cents/100).toFixed(2);$('#e4').value=p.reorder_level;$('#e5').value=p.barcode||'';$('#e6').checked=p.active};
@@ -260,12 +262,16 @@ async function branchesV(){
 
 /* ---------- Dashboard ---------- */
 async function dash(){
-  const [s,low]=await Promise.all([api('/reports/summary'),api('/inventory/low-stock')]);
+  const [s,branches]=await Promise.all([api('/reports/summary'),api('/branches')]);
+  branchList=branches.filter(b=>b.active);
   const st=(l,v)=>`<div class="stat"><span>${l}</span><b>${v}</b></div>`;
+  const lowStock=rows=>rows.map(i=>`<div class="row"><span>${esc(i.name)}</span><b>${i.on_hand}</b></div>`).join('')||'<p class="mut">Nothing low</p>';
   V().innerHTML=`<div class="stats">${st('Sales today',s.sales_today)}${st('Net revenue today',money(s.net_revenue_today_cents))}${st('Net revenue total',money(s.net_revenue_total_cents))}
-   ${st('Refunds total',money(s.refunds_total_cents))}${st('Inventory value',money(s.inventory_value_cents))}${st('Low-stock items',s.low_stock_items)}${st('Open POs',s.open_purchase_orders)}</div>
-   <div class="cols"><div class="card"><h3>Top products</h3>${s.top_products.map(t=>`<div class="row"><span>${esc(t.name)}</span><span class="mut">${t.units} sold</span><b>${money(t.revenue_cents)}</b></div>`).join('')||'<p class="mut">No sales yet</p>'}</div>
-   <div class="card"><h3>Low stock</h3>${low.map(i=>`<div class="row"><span>${esc(i.name)}</span><b>${i.on_hand}</b></div>`).join('')||'<p class="mut">Nothing low</p>'}</div></div>`;
+   ${st('Refunds total',money(s.refunds_total_cents))}${st('Inventory value',money(s.inventory_value_cents))}${st('Low-stock items · all branches',s.low_stock_items)}${st('Open POs',s.open_purchase_orders)}</div>
+   <div class="cols"><div class="card"><h3>Top products · all branches</h3>${s.top_products.map(t=>`<div class="row"><span>${esc(t.name)}</span><span class="mut">${t.units} sold</span><b>${money(t.revenue_cents)}</b></div>`).join('')||'<p class="mut">No sales yet</p>'}</div>
+   <div class="card"><h3>Low stock by branch</h3><label>Branch<select id="dash-branch">${branchList.map(b=>`<option value="${b.id}">${esc(b.name)}</option>`).join('')}</select></label><div id="dash-low-stock"></div></div></div>`;
+  const loadLow=async()=>{try{const rows=await api('/inventory/low-stock?branch_id='+$('#dash-branch').value);$('#dash-low-stock').innerHTML=lowStock(rows)}catch(e){toast(e.message,1)}};
+  $('#dash-branch').onchange=loadLow;await loadLow();
 }
 
 /* ---------- Purchasing ---------- */

@@ -5,7 +5,7 @@ use crate::{
     db::Db,
     error::{AppError, Result},
 };
-use axum::{extract::State, Extension, Json};
+use axum::{extract::{Query, State}, Extension, Json};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use sqlx::FromRow;
@@ -32,10 +32,24 @@ pub async fn stock_levels(State(db): State<Db>) -> Result<Json<Vec<StockRow>>> {
     Ok(Json(rows))
 }
 
-pub async fn low_stock(State(db): State<Db>) -> Result<Json<Vec<StockRow>>> {
-    let rows = sqlx::query_as::<_, StockRow>(&format!(
-        "{STOCK_SELECT} WHERE p.active GROUP BY p.id HAVING COALESCE(SUM(m.qty),0) <= p.reorder_level ORDER BY on_hand"))
-        .fetch_all(&db).await?;
+#[derive(Deserialize)]
+pub struct LowStockQuery {
+    branch_id: Option<i64>,
+}
+
+pub async fn low_stock(State(db): State<Db>, Query(q): Query<LowStockQuery>) -> Result<Json<Vec<StockRow>>> {
+    if let Some(id) = q.branch_id {
+        let active: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM branches WHERE id=$1 AND active)")
+            .bind(id).fetch_one(&db).await?;
+        if !active { return Err(AppError::BadRequest("branch does not exist or is inactive".into())); }
+    }
+    let rows = sqlx::query_as::<_, StockRow>(
+        "SELECT p.id,p.sku,p.name,p.reorder_level,COALESCE(SUM(m.qty),0)::BIGINT AS on_hand
+         FROM products p LEFT JOIN stock_movements m ON m.product_id=p.id
+           AND ($1::BIGINT IS NULL OR m.branch_id=$1)
+         WHERE p.active GROUP BY p.id
+         HAVING COALESCE(SUM(m.qty),0) <= p.reorder_level ORDER BY on_hand"
+    ).bind(q.branch_id).fetch_all(&db).await?;
     Ok(Json(rows))
 }
 
