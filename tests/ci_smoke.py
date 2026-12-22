@@ -37,6 +37,9 @@ while True:
             raise SystemExit("server did not become healthy within 45 seconds")
         time.sleep(1)
 
+if request("/ready") != "ok":
+    raise SystemExit("database readiness check did not return ok")
+
 login = request("/login", "POST", {"username": USERNAME, "password": PASSWORD})
 token = login.get("token") if isinstance(login, dict) else None
 if not token:
