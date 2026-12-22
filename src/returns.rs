@@ -75,8 +75,8 @@ pub async fn create(
         ));
     }
     let mut tx = db.begin().await?;
-    let (subtotal, total, method): (i64, i64, String) = sqlx::query_as(
-        "SELECT subtotal_cents, total_cents, payment_method FROM sales WHERE id=$1 FOR UPDATE",
+    let (subtotal, total, method, branch_id): (i64, i64, String, i64) = sqlx::query_as(
+        "SELECT subtotal_cents, total_cents, payment_method, branch_id FROM sales WHERE id=$1 FOR UPDATE",
     )
     .bind(sale_id)
     .fetch_one(&mut *tx)
@@ -122,8 +122,8 @@ pub async fn create(
         };
         sqlx::query("INSERT INTO sale_return_lines (return_id, product_id, qty, refund_cents) VALUES ($1,$2,$3,$4)")
             .bind(ret_id).bind(l.product_id).bind(l.qty).bind(refund).execute(&mut *tx).await?;
-        sqlx::query("INSERT INTO stock_movements (product_id, qty, kind, ref_id) VALUES ($1,$2, 'return', $3)")
-            .bind(l.product_id).bind(l.qty).bind(ret_id).execute(&mut *tx).await?;
+        sqlx::query("INSERT INTO stock_movements (product_id, branch_id, qty, kind, ref_id) VALUES ($1,$2,$3, 'return', $4)")
+            .bind(l.product_id).bind(branch_id).bind(l.qty).bind(ret_id).execute(&mut *tx).await?;
         refund_total += refund;
     }
     sqlx::query("UPDATE sale_returns SET refund_cents=$1 WHERE id=$2")
