@@ -1,5 +1,5 @@
 use crate::{
-    db::{Db, TODAY},
+    db::Db,
     error::{AppError, Result},
 };
 use axum::{
