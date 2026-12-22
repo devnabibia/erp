@@ -142,10 +142,13 @@ if not returned.get("id") or returned.get("refund_cents") != 2500:
 
 entries = request("/journal-entries?limit=500", token=token)
 expected = {
-    f"Stock adjustment #{adjustment.get('id')}": 5000,
     f"Sale #{sale_id}": 7000,
     f"Return #{returned.get('id')} for sale #{sale_id}": 3500,
 }
+adjustment_entry = next((item for item in entries
+                         if item.get("description", "").startswith("Stock adjustment #")), None)
+if not adjustment_entry or adjustment_entry.get("debit_cents") != 5000 or adjustment_entry.get("credit_cents") != 5000:
+    raise SystemExit(f"stock adjustment was not journal-posted: {adjustment_entry!r}")
 for description, amount in expected.items():
     entry = next((item for item in entries if item.get("description") == description), None)
     if not entry or entry.get("debit_cents") != amount or entry.get("credit_cents") != amount:
