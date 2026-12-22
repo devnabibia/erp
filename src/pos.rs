@@ -15,6 +15,7 @@ use sqlx::FromRow;
 #[derive(Deserialize)]
 pub struct Checkout {
     customer_id: Option<i64>,
+    branch_id: Option<i64>,
     payment_method: String,
     #[serde(default)]
     discount_cents: i64,
@@ -84,15 +85,19 @@ pub async fn checkout(
     }
 
     let mut tx = db.begin().await?;
+    let branch_id = req.branch_id.unwrap_or(1);
+    let branch_active: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM branches WHERE id=$1 AND active)")
+        .bind(branch_id).fetch_one(&mut *tx).await?;
+    if !branch_active { return Err(AppError::BadRequest("branch does not exist or is inactive".into())); }
     // Link the sale to the cashier's open till (shared lock: closing the till waits for us).
     let session_id = crate::till::open_session_id_shared(&mut tx, user.id).await?;
     if session_id.is_none() && crate::till::required() {
         return Err(AppError::Conflict("open your till before selling".into()));
     }
     let sale_id: i64 = sqlx::query_scalar(
-        "INSERT INTO sales (customer_id, user_id, session_id, subtotal_cents, discount_cents, total_cents, payment_method) \
-         VALUES ($1,$2,$3,0,0,0,$4) RETURNING id")
-        .bind(req.customer_id).bind(user.id).bind(session_id).bind(&req.payment_method)
+        "INSERT INTO sales (customer_id, user_id, session_id, branch_id, subtotal_cents, discount_cents, total_cents, payment_method) \
+         VALUES ($1,$2,$3,$4,0,0,0,$5) RETURNING id")
+        .bind(req.customer_id).bind(user.id).bind(session_id).bind(branch_id).bind(&req.payment_method)
         .fetch_one(&mut *tx).await?;
 
     let mut subtotal = 0i64;
@@ -112,9 +117,10 @@ pub async fn checkout(
         .ok_or_else(|| AppError::BadRequest(format!("unknown product {}", l.product_id)))?;
         // Counts earlier lines of this cart too, since their movements are already inserted.
         let on_hand: i64 = sqlx::query_scalar(
-            "SELECT COALESCE(SUM(qty),0)::BIGINT FROM stock_movements WHERE product_id=$1",
+            "SELECT COALESCE(SUM(qty),0)::BIGINT FROM stock_movements WHERE product_id=$1 AND branch_id=$2",
         )
         .bind(l.product_id)
+        .bind(branch_id)
         .fetch_one(&mut *tx)
         .await?;
         if on_hand < l.qty {
@@ -124,8 +130,8 @@ pub async fn checkout(
         }
         sqlx::query("INSERT INTO sale_lines (sale_id, product_id, qty, unit_price_cents) VALUES ($1,$2,$3,$4)")
             .bind(sale_id).bind(l.product_id).bind(l.qty).bind(price).execute(&mut *tx).await?;
-        sqlx::query("INSERT INTO stock_movements (product_id, qty, kind, ref_id) VALUES ($1,$2, 'sale', $3)")
-            .bind(l.product_id).bind(-l.qty).bind(sale_id).execute(&mut *tx).await?;
+        sqlx::query("INSERT INTO stock_movements (product_id, branch_id, qty, kind, ref_id) VALUES ($1,$2,$3, 'sale', $4)")
+            .bind(l.product_id).bind(branch_id).bind(-l.qty).bind(sale_id).execute(&mut *tx).await?;
         subtotal += price * l.qty;
     }
     if req.discount_cents > subtotal {
