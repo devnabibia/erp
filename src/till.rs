@@ -324,15 +324,17 @@ pub async fn force_close(
         ));
     }
     let t = totals(&mut tx, &s).await?;
+    let variance = b.counted_cash_cents.checked_sub(t.expected_cash_cents)
+        .ok_or_else(|| AppError::BadRequest("till variance exceeds the supported limit".into()))?;
     let note = format!("Force-closed by {}: {}", me.username, reason);
     let closed = sqlx::query_as::<_, Session>(&format!(
         "UPDATE cash_sessions SET closed_at = {CLOCK}, counted_cash_cents=$1, expected_cash_cents=$2, variance_cents=$3, note=$4, closed_by=$6 \
          WHERE id=$5 RETURNING {SCOLS}"))
-        .bind(b.counted_cash_cents).bind(t.expected_cash_cents).bind(b.counted_cash_cents - t.expected_cash_cents)
+        .bind(b.counted_cash_cents).bind(t.expected_cash_cents).bind(variance)
         .bind(&note).bind(s.id).bind(me.id).fetch_one(&mut *tx).await?;
     audit::log(&mut tx, Some(&me), "till.force_close", "till_session", Some(s.id), json!({
         "till_owner_id": s.user_id, "expected_cash_cents": t.expected_cash_cents, "counted_cash_cents": b.counted_cash_cents,
-        "variance_cents": b.counted_cash_cents - t.expected_cash_cents, "reason": reason})).await?;
+        "variance_cents": variance, "reason": reason})).await?;
     tx.commit().await?;
     Ok(Json(json!({ "session": closed, "totals": t })))
 }
