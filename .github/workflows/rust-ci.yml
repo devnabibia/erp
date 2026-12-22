@@ -15,7 +15,7 @@ concurrency:
 
 jobs:
   check:
-    name: Format, check and test
+    name: Format, check, test and package
     runs-on: ubuntu-latest
     services:
       postgres:
@@ -74,6 +74,26 @@ jobs:
           cargo fmt --all
           cargo fmt --all -- --check
       - name: Compile all targets
-        run: cargo check --all-targets
+        run: cargo check --all-targets --locked
       - name: Run Rust tests
-        run: cargo test --all-targets
+        run: cargo test --all-targets --locked
+      - name: Apply migrations to PostgreSQL 16
+        run: cargo run --locked -- migrate
+      - name: Verify restricted runtime database role
+        run: |
+          psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -c "CREATE ROLE erp_app LOGIN PASSWORD 'ci-app-password';"
+          psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -v app=erp_app -v owner=erp -f scripts/db-roles.sql
+      - name: Smoke-test the server using the restricted role
+        run: |
+          APP_DATABASE_URL=postgres://erp_app:ci-app-password@localhost:5432/erp ./target/debug/erp > /tmp/erp-ci.log 2>&1 &
+          echo $! > /tmp/erp-ci.pid
+          python3 tests/ci_smoke.py
+        env:
+          ERP_BASE_URL: http://127.0.0.1:3000
+          ERP_ADMIN_USERNAME: admin
+          ERP_ADMIN_PASSWORD: ci-test-password-12345
+      - name: Show server log if smoke test failed
+        if: failure()
+        run: cat /tmp/erp-ci.log || true
+      - name: Build production Docker image
+        run: docker build --pull -t nabibia-one:ci .
