@@ -183,7 +183,7 @@ function otpView(u,p){
   $('#of').onsubmit=async e=>{e.preventDefault();const b=$('#of button.pri');b.disabled=true;b.textContent='Verifying...';try{finishLogin(await loginRequest({username:u,password:p,otp:$('#lo').value.trim()}),u)}catch(x){toast(x.message,1)}finally{b.disabled=false;b.textContent='Sign in'}};
 }
 
-const tabs=[['pos','POS',1,pos],['tx','Transactions',1,transactions],['till','Shifts',1,till],['stock','Stock',1,stockV],['branches','Branches',2,branchesV],['dash','Dashboard',2,dash],['buy','Purchasing',2,buy],['ret','Returns',2,ret],['reports','Reports',2,reportsV],['contacts','Contacts',2,contacts],['users','Users',3,usersV],['audit','Audit',3,auditV],['acct','Account',1,acct]];
+const tabs=[['dash','Overview',2,dash],['pos','POS',1,pos],['tx','Transactions',1,transactions],['till','Shifts',1,till],['stock','Stock',1,stockV],['branches','Branches',2,branchesV],['buy','Purchasing',2,buy],['ret','Returns',2,ret],['contacts','Contacts',2,contacts],['users','Users',3,usersV],['audit','Audit',3,auditV],['acct','Account',1,acct],['reports','Reports',2,reportsV]];
 function appView(initialTab='pos'){
   $('#app').innerHTML=`<header><div class="brand-lockup"><span class="brand-mark" aria-hidden="true">N</span><span class="brand-name"><strong>Nabibia One</strong><small>BUSINESS MANAGEMENT</small></span></div><nav id="nav"></nav><span class="who">${esc(user)} · ${esc(role)}</span><button class="ghost" id="out">Sign out</button></header><main id="view"></main><footer class="brand-footer">developed by <b>Nabibia Systems</b></footer>`;
   $('#nav').innerHTML=tabs.filter(t=>rank[role]>=t[2]).map(t=>`<button data-t="${t[0]}">${t[1]}</button>`).join('');
