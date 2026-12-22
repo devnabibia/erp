@@ -126,7 +126,7 @@ function otpView(u,p){
   $('#of').onsubmit=async e=>{e.preventDefault();const b=$('#of button.pri');b.disabled=true;b.textContent='Verifying...';try{finishLogin(await loginRequest({username:u,password:p,otp:$('#lo').value.trim()}),u)}catch(x){toast(x.message,1)}finally{b.disabled=false;b.textContent='Sign in'}};
 }
 
-const tabs=[['pos','POS',1,pos],['tx','Transactions',1,transactions],['till','Shifts',1,till],['stock','Stock',1,stockV],['dash','Dashboard',2,dash],['buy','Purchasing',2,buy],['ret','Returns',2,ret],['reports','Reports',2,reportsV],['contacts','Contacts',2,contacts],['users','Users',3,usersV],['audit','Audit',3,auditV],['acct','Account',1,acct]];
+const tabs=[['pos','POS',1,pos],['tx','Transactions',1,transactions],['till','Shifts',1,till],['stock','Stock',1,stockV],['branches','Branches',2,branchesV],['dash,'Dashboard',2,dash],['buy','Purchasing',2,buy],['ret','Returns',2,ret],['reports','Reports',2,reportsV],['contacts','Contacts',2,contacts],['users','Users',3,usersV],['audit','Audit',3,auditV],['acct','Account',1,acct]];
 function appView(initialTab='pos'){
   $('#app').innerHTML=`<header><h1>NABIBIA ERP</h1><nav id="nav"></nav><span class="who">${esc(user)} · ${esc(role)}</span><button class="ghost" id="out">Sign out</button></header><main id="view"></main><footer class="brand-footer">developed by <b>Nabibia Systems</b></footer>`;
   $('#nav').innerHTML=tabs.filter(t=>rank[role]>=t[2]).map(t=>`<button data-t="${t[0]}">${t[1]}</button>`).join('');
@@ -220,6 +220,37 @@ async function stockV(){
     $('#ef').onsubmit=async e=>{e.preventDefault();try{await api('/products/'+$('#e1').value,{method:'PATCH',body:{name:$('#e2').value,price_cents:cents($('#e3').value),reorder_level:+$('#e4').value||0,barcode:$('#e5').value,active:$('#e6').checked}});toast('Product updated');stockV()}catch(x){toast(x.message,1)}};
     $('#af').onsubmit=async e=>{e.preventDefault();try{await api('/inventory/adjust',{method:'POST',body:{product_id:+$('#a1').value,qty:+$('#a2').value,note:$('#a3').value||null}});toast('Stock adjusted');stockV()}catch(x){toast(x.message,1)}};
   }
+}
+
+
+/* ---------- Branches ---------- */
+async function branchesV(){
+  const [branches,transfers]=await Promise.all([api('/branches'),api('/stock-transfers')]);
+  const active=branches.filter(b=>b.active);
+  const branchOptions=active.map(b=>`<option value="${b.id}">${esc(b.name)} · ${esc(b.code)}</option>`).join('');
+  V().innerHTML=`<div class="card"><h3>Branches</h3><p class="mut">Manage shop locations and view stock held at each branch. Existing inventory is assigned to Main Branch.</p>
+    <table><tr><th>Code</th><th>Branch</th><th>Address</th><th>Status</th></tr>${branches.map(b=>`<tr><td>${esc(b.code)}</td><td>${esc(b.name)}</td><td>${esc(b.address||'—')}</td><td>${b.active?'Active':'Inactive'}</td></tr>`).join('')}</table>
+    <form id="bf" class="cols"><label>Branch code<input id="bc" maxlength="24" required placeholder="e.g. KISUMU"></label>
+    <label>Branch name<input id="bn" maxlength="100" required placeholder="e.g. Kisumu Branch"></label>
+    <label>Address (optional)<input id="ba"></label><button class="pri">Add branch</button></form></div>
+    <div class="card"><h3>Branch stock</h3><label>Select branch<select id="bs">${branchOptions}</select></label><div id="branch-stock"></div></div>
+    <div class="card"><h3>Transfer stock</h3><p class="mut">Transfers are recorded atomically: stock leaves the source and enters the destination together.</p>
+    <form id="btf" class="cols"><label>From branch<select id="btfrom">${branchOptions}</select></label>
+    <label>To branch<select id="btto">${branchOptions}</select></label>
+    <label>Product<select id="btp"></select></label><label>Quantity<input id="btq" type="number" min="1" step="1" required></label>
+    <label>Note (optional)<input id="btn"></label><button class="pri">Complete transfer</button></form></div>
+    <div class="card"><h3>Recent transfers</h3><table><tr><th>Transfer</th><th>From</th><th>To</th><th>Date (UTC)</th><th>Note</th></tr>
+    ${transfers.map(t=>`<tr><td>#${t.id}</td><td>${esc(t.from_branch)}</td><td>${esc(t.to_branch)}</td><td>${esc(t.created_at)}</td><td>${esc(t.note||'—')}</td></tr>`).join('')||'<tr><td colspan="5" class="mut">No transfers yet</td></tr>'}</table></div>`;
+  const loadStock=async()=>{try{const rows=await api('/branches/'+$('#bs').value+'/stock');
+    $('#branch-stock').innerHTML=`<table><tr><th>SKU</th><th>Product</th><th class="num">On hand</th><th class="num">Reorder at</th></tr>`+
+      rows.map(x=>`<tr class="${x.on_hand<=x.reorder_level?'low':''}"><td>${esc(x.sku)}</td><td>${esc(x.name)}</td><td class="num">${x.on_hand}</td><td class="num">${x.reorder_level}</td></tr>`).join('')+'</table>';}catch(e){toast(e.message,1)}};
+  $('#bs').onchange=loadStock;await loadStock();
+  const products=await api('/products');
+  $('#btp').innerHTML=products.filter(p=>p.active).map(p=>`<option value="${p.id}">${esc(p.name)} · ${esc(p.sku)}</option>`).join('');
+  $('#bf').onsubmit=async e=>{e.preventDefault();try{await api('/branches',{method:'POST',body:{code:$('#bc').value,name:$('#bn').value,address:$('#ba').value||null}});toast('Branch created');branchesV()}catch(x){toast(x.message,1)}};
+  $('#btf').onsubmit=async e=>{e.preventDefault();if($('#btfrom').value===$('#btto').value)return toast('Choose different source and destination branches',1);
+    try{await api('/stock-transfers',{method:'POST',body:{from_branch_id:+$('#btfrom').value,to_branch_id:+$('#btto').value,product_id:+$('#btp').value,qty:+$('#btq').value,note:$('#btn').value||null}});
+      toast('Stock transfer completed');branchesV()}catch(x){toast(x.message,1)}};
 }
 
 /* ---------- Dashboard ---------- */
