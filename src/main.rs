@@ -45,6 +45,15 @@ async fn ready(
                 WHERE table_schema='erp'
                   AND table_name='purchase_order_lines'
                   AND column_name='received_qty'
+            )
+            AND EXISTS (
+                SELECT 1 FROM information_schema.columns
+                WHERE table_schema='erp'
+                  AND table_name='sale_lines'
+                  AND column_name='unit_cost_cents'
+            )
+            AND EXISTS (
+                SELECT 1 FROM erp.gl_accounts WHERE code='6100'
             )",
     )
     .fetch_one(&db)
