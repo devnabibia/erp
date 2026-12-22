@@ -55,6 +55,8 @@ jobs:
               raise SystemExit("SQLx migrations are not in version order")
           print(f"Validated {len(versions)} unique SQLx migration versions")
           PY
+      - name: Validate Render startup script
+        run: sh -n scripts/render-start.sh
       - name: Install Node.js for frontend syntax checks
         uses: actions/setup-node@v4
         with:
