@@ -26,6 +26,7 @@ const sleep=ms=>new Promise(r=>setTimeout(r,ms));
   d.querySelector('[data-tx="1"]').click();await sleep(300);
   ok($('#txdetail').textContent.includes('Receipt #1'),'transaction receipt details open');
   // over-sell guard in UI
+  d.querySelector('[data-t=pos]').click();await sleep(500);
   for(let i=0;i<9;i++)click('.tile');
   ok(toasts().some(t=>t.includes('Not enough stock')),'UI blocks adding beyond stock');
   // returns tab
