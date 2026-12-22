@@ -44,9 +44,9 @@ Tokens are stored hashed, passwords with Argon2, and each sale records the cashi
 
 | Role | Can do |
 |---|---|
-| cashier | `/me`, `/logout`, view products/stock, customers, ring up sales, view a receipt |
-| manager | all cashier + create products, suppliers, purchase orders and receiving, stock adjustments, low-stock, sales list, reports |
-| admin | all manager + `POST/GET /users`, `POST /users/:id/deactivate`, `/activate`, `/password` (reset; ends their sessions) |
+| cashier | `/me`, `/logout`, view products and branch stock, customers, ring up sales, view own receipts, manage own shifts and till |
+| manager | all cashier + manage products, suppliers, customers, branches, purchase orders/receiving, stock adjustments/transfers, returns, reports, expenses, customer invoices/payments, supplier bills/payments, and shop-wide shifts/tills |
+| admin | all manager + `POST/GET /users`, activate/deactivate users, reset passwords, reset MFA, and search the audit log |
 
 Two-factor authentication (authenticator app + recovery codes) is on the Account tab; see GOING-LIVE.md.
 
