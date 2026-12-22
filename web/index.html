@@ -1,7 +1,7 @@
 <!doctype html>
 <html lang="en"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<title>Nabibia Nexus | Business Management</title>
+<title>Nexus | Business Management</title>
 <style>
 :root{--bg:#f3f5f8;--card:#fff;--ink:#182438;--mut:#66748a;--line:#e1e6ee;--acc:#173b66;--bad:#c43e4b;--ok:#18845b;--lowbg:#fff3e0}
 @media(prefers-color-scheme:dark){:root{--bg:#12151c;--card:#1b2030;--ink:#e8ebf3;--mut:#98a1b5;--line:#2b3247;--acc:#6b8bff;--bad:#ff6b6b;--ok:#46c48f;--lowbg:#3a2f1c}}
@@ -139,7 +139,7 @@ async function loginRequest(body){
 function signOut(){token=role=user=null;sessionStorage.clear();cart=[];loginView()}
 
 function loginView(){
-  $('#app').innerHTML=`<div class="login-layout"><section class="login-hero" aria-label="Nabibia Nexus introduction"><div class="brand-lockup login-brand"><span class="brand-mark" aria-hidden="true">N</span><span class="brand-name"><strong>NABIBIA NEXUS</strong></span></div><div class="eyebrow">The central system powering a business</div><h1>Know your stock.<span>Grow your business.</span></h1><p>One clear workspace for products, branches, stock movement and sales performance.</p></section><div class="card login"><h3>Sign in</h3><form id="lf">
+  $('#app').innerHTML=`<div class="login-layout"><section class="login-hero" aria-label="Nexus introduction"><div class="brand-lockup login-brand"><span class="brand-mark" aria-hidden="true">N</span><span class="brand-name"><strong>NEXUS</strong></span></div><div class="eyebrow">The central system powering a business</div><h1>Know your stock.<span>Grow your business.</span></h1><p>One clear workspace for products, branches, stock movement and sales performance.</p></section><div class="card login"><h3>Sign in</h3><form id="lf">
   <label>Username<input id="lu" autocomplete="username" required></label>
   <label>Password<input id="lp" type="password" autocomplete="current-password" required></label>
   <button class="pri">Sign in</button></form>
@@ -185,7 +185,7 @@ function otpView(u,p){
 
 const tabs=[['pos','POS',1,pos],['tx','Transactions',1,transactions],['till','Shifts',1,till],['stock','Stock',1,stockV],['branches','Branches',2,branchesV],['dash','Dashboard',2,dash],['buy','Purchasing',2,buy],['ret','Returns',2,ret],['reports','Reports',2,reportsV],['contacts','Contacts',2,contacts],['users','Users',3,usersV],['audit','Audit',3,auditV],['acct','Account',1,acct]];
 function appView(initialTab='pos'){
-  $('#app').innerHTML=`<header><div class="brand-lockup"><span class="brand-mark" aria-hidden="true">N</span><span class="brand-name"><strong>NABIBIA NEXUS</strong><small>BUSINESS MANAGEMENT</small></span></div><nav id="nav"></nav><span class="who">${esc(user)} · ${esc(role)}</span><button class="ghost" id="out">Sign out</button></header><main id="view"></main><footer class="brand-footer">developed by <b>Nabibia Systems</b></footer>`;
+  $('#app').innerHTML=`<header><div class="brand-lockup"><span class="brand-mark" aria-hidden="true">N</span><span class="brand-name"><strong>NEXUS</strong><small>BUSINESS MANAGEMENT</small></span></div><nav id="nav"></nav><span class="who">${esc(user)} · ${esc(role)}</span><button class="ghost" id="out">Sign out</button></header><main id="view"></main><footer class="brand-footer">developed by <b>Nabibia Systems</b></footer>`;
   $('#nav').innerHTML=tabs.filter(t=>rank[role]>=t[2]).map(t=>`<button data-t="${t[0]}">${t[1]}</button>`).join('');
   document.querySelectorAll('#nav button').forEach(b=>b.onclick=()=>show(b.dataset.t));
   $('#out').onclick=()=>{api('/logout',{method:'POST'}).catch(()=>{});signOut()};
@@ -351,7 +351,7 @@ async function charge(){
     const change=Math.max(0,cashReceived-receipt.total_cents);
     cart=[];$('#disc').value='0';$('#cash-received').value='';
     drawCart();drawGrid();
-    $('#rcpt').innerHTML='<div class="rcpt"><h3>Nabibia Nexus · Receipt #'+receipt.id+'</h3>'+
+    $('#rcpt').innerHTML='<div class="rcpt"><h3>Nexus · Receipt #'+receipt.id+'</h3>'+
       '<p class="mut">'+esc(receipt.created_at)+' · '+esc(receipt.payment_method)+'</p>'+
       receipt.lines.map(line=>'<div class="row"><span>'+esc(productNames[line.product_id]||('Product '+line.product_id))+' × '+line.qty+'</span><b>'+money(line.qty*line.unit_price_cents)+'</b></div>').join('')+
       '<div class="row"><span>Subtotal</span><b>'+money(receipt.subtotal_cents)+'</b></div>'+
@@ -606,7 +606,7 @@ async function transactions(){
     document.querySelectorAll('[data-tx]').forEach(b=>b.onclick=async()=>{
       try{
         const r=await api('/sales/'+b.dataset.tx);
-        $('#txdetail').innerHTML=`<div class="rcpt"><h3>Nabibia Nexus · Receipt #${r.id}</h3>
+        $('#txdetail').innerHTML=`<div class="rcpt"><h3>Nexus · Receipt #${r.id}</h3>
           <p class="mut">${esc(r.created_at)} · ${esc(r.payment_method)}</p>
           ${r.lines.map(l=>`<div class="row"><span>${esc(names[l.product_id]||('Product '+l.product_id))} × ${l.qty}</span><b>${money(l.unit_price_cents*l.qty)}</b></div>`).join('')}
           <div class="row"><span>Subtotal</span><b>${money(r.subtotal_cents)}</b></div>
