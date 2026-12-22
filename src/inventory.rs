@@ -83,11 +83,11 @@ pub async fn adjust(
     audit::log(&mut tx, Some(&me), "stock.adjust", "product", Some(a.product_id),
         json!({"qty": a.qty, "branch_id": branch_id, "note": a.note, "on_hand_before": on_hand, "on_hand_after": on_hand + a.qty})).await?;
     tx.commit().await?;
-    let row =
-        sqlx::query_as::<_, StockRow>(&format!("{STOCK_SELECT} LEFT JOIN branches br ON br.id = $2 WHERE p.id = $1 GROUP BY p.id"))
-            .bind(a.product_id)
-            .fetch_one(&db)
-            .await?;
+    let row = sqlx::query_as::<_, StockRow>(
+        "SELECT p.id,p.sku,p.name,p.reorder_level,COALESCE(SUM(m.qty),0)::BIGINT AS on_hand
+         FROM products p LEFT JOIN stock_movements m ON m.product_id=p.id AND m.branch_id=$2
+         WHERE p.id=$1 GROUP BY p.id"
+    ).bind(a.product_id).bind(branch_id).fetch_one(&db).await?;
     Ok(Json(row))
 }
 
