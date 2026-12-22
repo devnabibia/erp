@@ -147,7 +147,7 @@ Tested: 60 parallel checkouts against 46 in stock -> exactly 46 succeed.
 
 A SQLite version (zero setup, single file) is kept in `erp-rs-sqlite.zip`.
 
-Next major work: tenant isolation and per-business provisioning, Kenyan tax/eTIMS handling, financial statements and reconciliation, automated backups and restore drills, and optional offline-capable POS workflows.
+Next major work: tenant isolation and per-business provisioning, Kenyan tax/eTIMS handling, bank reconciliation, automated backups and restore drills, Kenyan tax/eTIMS handling, multi-tenant provisioning, and optional offline-capable POS workflows.
 
 
 ## General ledger (manager)

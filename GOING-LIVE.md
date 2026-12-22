@@ -16,7 +16,7 @@
    `REQUIRE_MFA=admin,manager` so privileged accounts cannot skip it.
 5. **Backups on a timer** (`deploy/erp-backup.*`), copied off the machine, plus the weekly restore test
    (`deploy/erp-verify-restore.*`). Do one manual restore drill before you rely on any of it.
-6. **Watch it**: `GET /health` is a liveness check for the HTTP process. `GET /ready` checks database connectivity and the required schema (including partial purchase receiving), returning HTTP 503 until migrations are current. Use `/ready` for operator checks; switch the platform health-check path to `/ready` only after a deployment migration step is configured. Also monitor failed systemd units (backup and restore-test failures must reach a human), disk space, and PostgreSQL itself.
+6. **Watch it**: `GET /health` is a liveness check for the HTTP process. `GET /ready` checks database connectivity and required schema, including partial purchase receiving and the return-accounting cost snapshot/account, returning HTTP 503 until those migrations are current. Use `/ready` for operator checks; switch the platform health-check path to `/ready` only after a deployment migration step is configured. Also monitor failed systemd units (backup and restore-test failures must reach a human), disk space, and PostgreSQL itself.
 
 ## Database roles
 
@@ -46,7 +46,7 @@ For the Render web service, configure these settings after creating the database
 
 - **Build command:** `cargo build --release`
 - **Start command:** `sh scripts/render-start.sh`
-- **Health check path:** `/health` (process liveness). Check `/ready` separately to confirm database readiness.
+- **Health check path:** `/ready` after the deployment migration step is configured. `/health` only confirms that the process is alive and does not prove that the latest database schema is installed.
 
 Set these two secret environment variables on the Render service:
 
