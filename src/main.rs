@@ -1,4 +1,5 @@
 mod audit;
+mod accounting;
 mod branches;
 mod auth;
 mod db;
@@ -146,6 +147,9 @@ async fn main() -> anyhow::Result<()> {
             post(returns::create).get(returns::list_for_sale),
         )
         .route("/reports/summary", get(reports::summary))
+        .route("/accounts", get(accounting::accounts).post(accounting::create_account))
+        .route("/journal-entries", get(accounting::journals).post(accounting::create_journal))
+        .route("/reports/trial-balance", get(accounting::trial_balance))
         .route("/expenses", post(expenses::create).get(expenses::list))
         .route("/expenses/summary", get(expenses::summary))
         .route("/invoices", post(invoices::create).get(invoices::list))
