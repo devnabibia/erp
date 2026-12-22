@@ -206,14 +206,15 @@ fn csv(name: String, body: String) -> impl IntoResponse {
 
 pub async fn sales_csv(State(db): State<Db>, Query(q): Query<RangeQ>) -> Result<impl IntoResponse> {
     let (from, to, after) = resolve(&db, &q).await?;
+    if let Some(id)=q.branch_id { let ok: bool=sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM branches WHERE id=$1 AND active)").bind(id).fetch_one(&db).await?; if !ok { return Err(AppError::BadRequest("branch does not exist or is inactive".into())); } }
     #[allow(clippy::type_complexity)]
     let rows: Vec<(i64, String, String, String, String, i64, i64, i64, i64)> = sqlx::query_as(
         "SELECT s.id, s.created_at, COALESCE(u.username,''), COALESCE(c.name,''), s.payment_method, \
                 s.subtotal_cents, s.discount_cents, s.total_cents, \
                 COALESCE((SELECT SUM(r.refund_cents) FROM sale_returns r WHERE r.sale_id = s.id),0)::BIGINT \
          FROM sales s LEFT JOIN users u ON u.id = s.user_id LEFT JOIN customers c ON c.id = s.customer_id \
-         WHERE s.created_at >= $1 AND s.created_at < $2 ORDER BY s.id")
-        .bind(&from).bind(&after).fetch_all(&db).await?;
+         WHERE s.created_at >= $1 AND s.created_at < $2 AND ($3::BIGINT IS NULL OR s.branch_id=$3) ORDER BY s.id")
+        .bind(&from).bind(&after).bind(q.branch_id).fetch_all(&db).await?;
     let mut out = String::from(
         "sale_id,date_utc,cashier,customer,payment,subtotal,discount,total,refunded\n",
     );
