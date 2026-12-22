@@ -367,8 +367,12 @@ pub async fn balance_sheet(
                 COALESCE(SUM(l.debit_cents),0)::BIGINT,
                 COALESCE(SUM(l.credit_cents),0)::BIGINT
          FROM gl_accounts a
-         LEFT JOIN journal_entries j ON j.status='posted' AND j.entry_date <= $1::date
-         LEFT JOIN journal_lines l ON l.journal_entry_id=j.id AND l.account_id=a.id
+         LEFT JOIN (
+             SELECT l.account_id,l.debit_cents,l.credit_cents
+             FROM journal_lines l
+             JOIN journal_entries j ON j.id=l.journal_entry_id
+             WHERE j.status='posted' AND j.entry_date <= $1::date
+         ) l ON l.account_id=a.id
          GROUP BY a.id ORDER BY a.code",
     ).bind(&as_of).fetch_all(&db).await?;
 
@@ -434,8 +438,12 @@ pub async fn income_statement(
                 COALESCE(SUM(l.debit_cents),0)::BIGINT,
                 COALESCE(SUM(l.credit_cents),0)::BIGINT
          FROM gl_accounts a
-         LEFT JOIN journal_entries j ON j.status='posted' AND j.entry_date >= $1::date AND j.entry_date < ($2::date + 1)
-         LEFT JOIN journal_lines l ON l.journal_entry_id=j.id AND l.account_id=a.id
+         LEFT JOIN (
+             SELECT l.account_id,l.debit_cents,l.credit_cents
+             FROM journal_lines l
+             JOIN journal_entries j ON j.id=l.journal_entry_id
+             WHERE j.status='posted' AND j.entry_date >= $1::date AND j.entry_date < ($2::date + 1)
+         ) l ON l.account_id=a.id
          WHERE a.account_type IN ('income','expense')
          GROUP BY a.id ORDER BY a.account_type,a.code",
     ).bind(&from).bind(&to).fetch_all(&db).await?;
