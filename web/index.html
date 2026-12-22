@@ -415,7 +415,7 @@ async function reportsV(){
     set(k==='m'?today.slice(0,8)+'01':isoDay(new Date(Date.now()-(+k)*864e5)),today)});
   $('#rf').onchange=load;$('#rt').onchange=load;$('#report-branch').onchange=load;
   $('#dls').onclick=()=>download('/reports/export/sales.csv?from='+$('#rf').value+'&to='+$('#rt').value+($('#report-branch').value?'&branch_id='+$('#report-branch').value:''),'sales_'+$('#rf').value+'_'+$('#rt').value+'.csv').catch(e=>toast(e.message,1));
-  $('#dli').onclick=()=>download('/reports/export/inventory.csv','inventory.csv').catch(e=>toast(e.message,1));
+  $('#dli').onclick=()=>download('/reports/export/inventory.csv'+($('#report-branch').value?'?branch_id='+$('#report-branch').value:''),'inventory.csv').catch(e=>toast(e.message,1));
   load();
 }
 function draw(r){
