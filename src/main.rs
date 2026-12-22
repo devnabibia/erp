@@ -95,6 +95,7 @@ async fn main() -> anyhow::Result<()> {
         .route("/customers/:id", patch(masters::patch_customer))
         .route("/customers/:id/sales", get(pos::list_by_customer))
         .route("/inventory/low-stock", get(inventory::low_stock))
+        .route("/inventory/movements", get(inventory::movements))
         .route("/inventory/adjust", post(inventory::adjust))
         .route(
             "/purchase-orders",
