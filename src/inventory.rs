@@ -98,6 +98,7 @@ pub struct MovementRow {
     product_id: i64,
     sku: String,
     name: String,
+    branch: String,
     qty: i64,
     kind: String,
     ref_id: Option<i64>,
@@ -108,8 +109,8 @@ pub struct MovementRow {
 /// Latest stock ledger entries. This endpoint is mounted in the manager-only router.
 pub async fn movements(State(db): State<Db>) -> Result<Json<Vec<MovementRow>>> {
     let rows = sqlx::query_as::<_, MovementRow>(
-        "SELECT m.id, m.product_id, p.sku, p.name, m.qty, m.kind, m.ref_id, m.note, m.created_at \
-         FROM stock_movements m JOIN products p ON p.id = m.product_id \
+        "SELECT m.id, m.product_id, p.sku, p.name, b.name AS branch, m.qty, m.kind, m.ref_id, m.note, m.created_at \
+         FROM stock_movements m JOIN products p ON p.id = m.product_id JOIN branches b ON b.id=m.branch_id \
          ORDER BY m.id DESC LIMIT 100",
     )
     .fetch_all(&db)
