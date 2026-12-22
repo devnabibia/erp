@@ -40,6 +40,23 @@ refused, and the full UI suites pass running as `erp_app`.) Upgrades: `erp migra
 does this), then the new binary starts. Re-run `db-roles.sql` after an upgrade only if you want to be sure; new tables are
 granted automatically.
 
+## Render deployment
+
+For the Render web service, configure these settings after creating the database roles above:
+
+- **Build command:** `cargo build --release`
+- **Start command:** `sh scripts/render-start.sh`
+- **Health check path:** `/health` (process liveness). Check `/ready` separately to confirm database readiness.
+
+Set these two secret environment variables on the Render service:
+
+- `MIGRATE_DATABASE_URL`: schema-owner connection string. Used only by the migration command.
+- `APP_DATABASE_URL`: restricted `erp_app` connection string. Used by the running web process.
+
+The start script refuses to run if either variable is missing. It applies pending SQLx migrations with the owner connection, then starts the web server using the restricted app connection. Do not point both variables at the same superuser or table-owner credentials. Keep the existing `DATABASE_URL` only as a temporary compatibility fallback; after verifying the new configuration, remove it so the app cannot silently fall back to owner privileges.
+
+After changing the Render start command and variables, wait for the deployment to finish, then verify both `https://<service-host>/health` and `https://<service-host>/ready` return HTTP 200. If `/ready` returns 503, inspect migration logs and do not open the system to business transactions.
+
 ## Backups and restore
 
     DATABASE_URL=postgres://erp_backup:...@host/erp BACKUP_DIR=/var/backups/erp ./scripts/backup.sh
