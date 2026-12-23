@@ -24,8 +24,8 @@ pub struct InvoiceRow {
 const SELECT_INVOICES: &str = "SELECT i.id, i.sale_id, i.customer_id, c.name AS customer_name, \
  to_char(i.due_date, 'YYYY-MM-DD') AS due_date, i.total_cents, \
  COALESCE(SUM(p.amount_cents),0)::BIGINT AS paid_cents, \
- (i.total_cents-COALESCE(SUM(p.amount_cents),0))::BIGINT AS balance_cents, \
- CASE WHEN COALESCE(SUM(p.amount_cents),0)>=i.total_cents THEN 'paid' \
+ GREATEST(i.total_cents-COALESCE(SUM(p.amount_cents),0)-(SELECT COALESCE(SUM(r.refund_cents),0) FROM sale_returns r WHERE r.sale_id=i.sale_id),0)::BIGINT AS balance_cents, \
+ CASE WHEN COALESCE(SUM(p.amount_cents),0)+(SELECT COALESCE(SUM(r.refund_cents),0) FROM sale_returns r WHERE r.sale_id=i.sale_id)>=i.total_cents THEN 'paid' \
       WHEN i.due_date < CURRENT_DATE THEN 'overdue' ELSE 'unpaid' END AS status, \
  to_char(i.created_at AT TIME ZONE 'UTC','YYYY-MM-DD HH24:MI:SS') AS created_at \
  FROM invoices i JOIN customers c ON c.id=i.customer_id LEFT JOIN invoice_payments p ON p.invoice_id=i.id";
@@ -59,7 +59,7 @@ pub async fn list(State(db): State<Db>, Query(q): Query<InvoiceQuery>) -> Result
         return Err(AppError::BadRequest("status must be paid, unpaid or overdue".into()));
     }
     // Aggregate filtering belongs in HAVING, not WHERE; build the query with a HAVING predicate.
-    let sql = format!("{SELECT_INVOICES} WHERE ($2::bigint IS NULL OR i.customer_id=$2) GROUP BY i.id,c.name HAVING ($1::text IS NULL OR CASE WHEN COALESCE(SUM(p.amount_cents),0)>=i.total_cents THEN 'paid' WHEN i.due_date<CURRENT_DATE THEN 'overdue' ELSE 'unpaid' END=$1) ORDER BY i.id DESC LIMIT 500");
+    let sql = format!("{SELECT_INVOICES} WHERE ($2::bigint IS NULL OR i.customer_id=$2) GROUP BY i.id,c.name HAVING ($1::text IS NULL OR CASE WHEN COALESCE(SUM(p.amount_cents),0)+(SELECT COALESCE(SUM(r.refund_cents),0) FROM sale_returns r WHERE r.sale_id=i.sale_id)>=i.total_cents THEN 'paid' WHEN i.due_date<CURRENT_DATE THEN 'overdue' ELSE 'unpaid' END=$1) ORDER BY i.id DESC LIMIT 500");
     let rows = sqlx::query_as::<_, InvoiceRow>(&sql).bind(q.status).bind(q.customer_id).fetch_all(&db).await?;
     Ok(Json(rows))
 }
@@ -83,13 +83,16 @@ pub async fn add_payment(State(db): State<Db>, Extension(me): Extension<AuthUser
     }
     let reference = req.reference.map(|s| s.trim().chars().take(120).collect::<String>()).filter(|s| !s.is_empty());
     let mut tx = db.begin().await?;
-    let locked: Option<i64> = sqlx::query_scalar("SELECT id FROM invoices WHERE id=$1 FOR UPDATE")
+    let locked: Option<i64> = sqlx::query_scalar("SELECT i.id FROM invoices i JOIN sales s ON s.id=i.sale_id WHERE i.id=$1 FOR UPDATE")
         .bind(id).fetch_optional(&mut *tx).await?;
     if locked.is_none() { return Err(AppError::NotFound("invoice not found".into())); }
     let paid: i64 = sqlx::query_scalar("SELECT COALESCE(SUM(amount_cents),0)::BIGINT FROM invoice_payments WHERE invoice_id=$1")
         .bind(id).fetch_one(&mut *tx).await?;
     let total: i64 = sqlx::query_scalar("SELECT total_cents FROM invoices WHERE id=$1").bind(id).fetch_one(&mut *tx).await?;
-    let balance = total - paid;
+    let credited: i64 = sqlx::query_scalar(
+        "SELECT COALESCE(SUM(r.refund_cents),0)::BIGINT FROM sale_returns r JOIN invoices i ON i.sale_id=r.sale_id WHERE i.id=$1")
+        .bind(id).fetch_one(&mut *tx).await?;
+    let balance = (total - paid - credited).max(0);
     if req.amount_cents > balance { return Err(AppError::BadRequest(format!("payment exceeds outstanding balance of {balance} cents"))); }
     let cash_session_id = if req.payment_method == "cash" {
         Some(crate::till::open_session_id_shared(&mut *tx, me.id).await?

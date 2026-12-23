@@ -1,5 +1,6 @@
 //! Sales returns: restock returned items and compute the refund.
-//! Refund per line = unit price * qty, scaled by (total / subtotal) so a sale-level discount is shared proportionally.
+//! Refund per line = unit price * qty, scaled by (total / subtotal) so a sale-level discount is shared proportionally,
+//! rounded on the running total of the sale's returns.
 use crate::{
     audit,
     auth::AuthUser,
@@ -116,9 +117,19 @@ pub async fn create(
                 sold - returned
             )));
         }
+        // Round on the running total, not per line, so that returning a whole sale in pieces
+        // refunds exactly what was paid.
+        let (returned_gross, refunded): (i64, i64) = sqlx::query_as(
+            "SELECT COALESCE(SUM(rl.qty * (SELECT MAX(sl.unit_price_cents) FROM sale_lines sl \
+                     WHERE sl.sale_id=r.sale_id AND sl.product_id=rl.product_id)),0)::BIGINT, \
+                    COALESCE(SUM(rl.refund_cents),0)::BIGINT \
+             FROM sale_return_lines rl JOIN sale_returns r ON r.id=rl.return_id WHERE r.sale_id=$1")
+            .bind(sale_id).fetch_one(&mut *tx).await?;
         let refund = if subtotal > 0 {
-            price.checked_mul(l.qty).and_then(|amount| amount.checked_mul(total))
-                .map(|amount| amount / subtotal)
+            price.checked_mul(l.qty)
+                .and_then(|amount| returned_gross.checked_add(amount))
+                .and_then(|gross| i64::try_from(i128::from(gross) * i128::from(total) / i128::from(subtotal)).ok())
+                .and_then(|due| due.checked_sub(refunded))
                 .ok_or_else(|| AppError::BadRequest("refund amount exceeds the supported limit".into()))?
         } else {
             0

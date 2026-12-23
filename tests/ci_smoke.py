@@ -175,4 +175,37 @@ trial = request("/reports/trial-balance", token=token)
 if sum(x["debits_cents"] for x in trial) != sum(x["credits_cents"] for x in trial):
     raise SystemExit("trial balance became unbalanced after return and stock adjustment posting")
 
+# Returning a discounted sale one unit at a time must refund exactly what was paid.
+def make_sale(payment_method, qty, discount=0, customer_id=None):
+    return request("/sales", "POST", {
+        "payment_method": payment_method, "discount_cents": discount, "customer_id": customer_id,
+        "lines": [{"product_id": product_id, "qty": qty}],
+    }, token=token)
+
+def give_back(sale_id, qty):
+    return request(f"/sales/{sale_id}/returns", "POST", {
+        "lines": [{"product_id": product_id, "qty": qty}],
+    }, token=token)["refund_cents"]
+
+discounted = make_sale("cash", 3, discount=1)
+refunds = [give_back(discounted["id"], 1) for _ in range(3)]
+if sum(refunds) != discounted["total_cents"]:
+    raise SystemExit(f"partial returns {refunds} do not add up to {discounted['total_cents']}")
+
+# A return on an invoiced credit sale must reduce what the customer owes.
+customer = request("/customers", "POST", {"name": "CI credit customer"}, token=token)
+credit_sale = make_sale("credit", 2, customer_id=customer["id"])
+invoice = request("/invoices", "POST", {"sale_id": credit_sale["id"], "due_date": "2099-01-31"}, token=token)
+give_back(credit_sale["id"], 1)
+after = request(f"/invoices/{invoice['id']}", token=token)["invoice"]
+if after["balance_cents"] != 2500 or after["status"] != "unpaid":
+    raise SystemExit(f"invoice ignored the return: {after!r}")
+give_back(credit_sale["id"], 1)
+after = request(f"/invoices/{invoice['id']}", token=token)["invoice"]
+if after["balance_cents"] != 0 or after["status"] != "paid":
+    raise SystemExit(f"fully returned invoice is still owed: {after!r}")
+paid_list = request("/invoices?status=paid", token=token)
+if invoice["id"] not in [row["id"] for row in paid_list]:
+    raise SystemExit("fully returned invoice missing from the paid filter")
+
 print("PASS: health, login, restricted-role reads, manual and automatic balanced journal posting, trial balance, financial statements, stock adjustments and sales returns")

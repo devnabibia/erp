@@ -136,6 +136,11 @@ tr.low td{background:var(--lowbg)}
   #app>main{width:100%;padding:14px}
   #app>footer{padding:12px}
 }
+/* Signed-out screens use the full width, not the app's sidebar grid. */
+#app>.login-layout,#app>.login{grid-column:1/-1;grid-row:1/-1}
+#app>.login-layout{width:100%}
+#app>.login{align-self:center;justify-self:center}
+.login .brand-footer{margin-left:0}
 </style></head>
 <body>
 <div id="app"></div><div id="toasts"></div>
@@ -172,7 +177,8 @@ async function loginRequest(body){
   const r=await fetch('/login',{method:'POST',credentials:'same-origin',cache:'no-store',
     headers:{'content-type':'application/json'},body:JSON.stringify(body)});
   const j=await r.json().catch(()=>({}));
-  if(!r.ok)throw new Error(j.error|| (r.status===401?'Username or password is incorrect':r.statusText));
+  if(r.status===401)throw new Error(body.otp?'That code is incorrect or expired':'Username or password is incorrect');
+  if(!r.ok)throw new Error(j.error||r.statusText);
   return j;
 }
 function signOut(){token=role=user=null;sessionStorage.clear();cart=[];loginView()}
@@ -197,17 +203,21 @@ function loginView(){
     try{
       const r=await fetch('/admin/recovery',{method:'POST',headers:{'content-type':'application/json','x-admin-recovery-token':$('#art').value},body:JSON.stringify({password:$('#arp').value})});
       const j=await r.json().catch(()=>({}));
+      if(r.status===401)throw new Error('Recovery is not enabled, or the token is wrong or already used');
       if(!r.ok)throw new Error(j.error||'Recovery failed');
       $('#arf').reset();$('#arf').hidden=true;
       toast('Admin password reset. Remove ADMIN_RECOVERY_TOKEN from Render now.');
     }catch(x){toast(x.message,1)}
     finally{b.disabled=false;b.textContent='Reset admin password'}
   };
-  $('#lf').onsubmit=async e=>{e.preventDefault();const u=$('#lu').value,p=$('#lp').value;
+  $('#lu').focus();
+  $('#lf').onsubmit=async e=>{e.preventDefault();const u=$('#lu').value,p=$('#lp').value,b=$('#lf button');
+    b.disabled=true;b.textContent='Signing in...';
     try{const r=await loginRequest({username:u.trim(),password:p});
       if(r.mfa_required)return otpView(u.trim(),p);
       finishLogin(r,u.trim())}
-    catch(x){toast(x.message,1)}};
+    catch(x){toast(x.message,1)}
+    finally{b.disabled=false;b.textContent='Sign in'}};
 }
 function finishLogin(r,u){
   token=r.token;role=r.role;user=u;
