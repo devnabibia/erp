@@ -11,9 +11,7 @@
    unit, and `deploy/erp.env.example` as `/etc/erp/erp.env` (mode 600). Set real passwords.
 3. **Reverse proxy with HTTPS** (`deploy/nginx-erp.conf` or `deploy/Caddyfile`). The app must listen on `127.0.0.1` only,
    with `TRUST_PROXY=1`. If the app were reachable directly, anyone could forge the client address.
-4. **First start** with `ADMIN_PASSWORD` set (10+ characters), sign in, change it in the Account tab, **turn on two-factor
-   authentication for the admin**, create real users, then remove `ADMIN_PASSWORD` from the env file. Set
-   `REQUIRE_MFA=admin,manager` so privileged accounts cannot skip it.
+4. **First start** with `ADMIN_PASSWORD` set (10+ characters), sign in, change it in the Account tab and create real users, then remove `ADMIN_PASSWORD` from the env file.
 5. **Backups on a timer** (`deploy/erp-backup.*`), copied off the machine, plus the weekly restore test
    (`deploy/erp-verify-restore.*`). Do one manual restore drill before you rely on any of it.
 6. **Watch it**: `GET /health` is a liveness check for the HTTP process. `GET /ready` checks database connectivity and required schema, including partial purchase receiving and the return-accounting cost snapshot/account, returning HTTP 503 until those migrations are current. Use `/ready` for operator checks; switch the platform health-check path to `/ready` only after a deployment migration step is configured. Also monitor failed systemd units (backup and restore-test failures must reach a human), disk space, and PostgreSQL itself.
@@ -164,3 +162,8 @@ overwritten, body cap); and the jsdom suites (7 suites, 81 checks, plus 18 for 2
 Not verified: Chrome, Safari and mobile browsers (only Firefox was available); the systemd
 units were checked with `systemd-analyze verify` and given a 3.0 "OK" exposure rating, but not started under systemd; the
 Dockerfile; running behind a real certificate authority; PostgreSQL versions other than 16.
+
+
+## Password reset email
+
+Set `RESEND_API_KEY`, `RESEND_FROM_EMAIL=no-reply@nabibia.co.ke`, and `APP_BASE_URL` on the Render service. Verify the `nabibia.co.ke` sending domain in Resend first. The application applies the password-reset migration through the existing `scripts/render-start.sh` migration step.
