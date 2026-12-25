@@ -16,6 +16,7 @@ use sqlx::FromRow;
 #[derive(Deserialize)]
 pub struct NewPo {
     supplier_id: i64,
+    branch_id: Option<i64>,
     lines: Vec<NewPoLine>,
 }
 #[derive(Deserialize)]
@@ -29,6 +30,7 @@ pub struct NewPoLine {
 pub struct Po {
     id: i64,
     supplier_id: i64,
+    branch_id: Option<i64>,
     status: String,
     created_at: String,
     received_at: Option<String>,
@@ -52,7 +54,7 @@ pub struct PoDetail {
 
 async fn load(db: impl sqlx::PgExecutor<'_> + Copy, id: i64) -> Result<PoDetail> {
     let po = sqlx::query_as::<_, Po>(
-        "SELECT id,supplier_id,status,created_at,received_at FROM purchase_orders WHERE id=$1",
+        "SELECT id,supplier_id,branch_id,status,created_at,received_at FROM purchase_orders WHERE id=$1",
     )
     .bind(id)
     .fetch_one(db)
@@ -97,9 +99,25 @@ pub async fn create(
         return Err(AppError::BadRequest("qty must be > 0 and cost >= 0".into()));
     }
     let mut tx = db.begin().await?;
+    let branch_id = match req.branch_id {
+        Some(id) => id,
+        None => sqlx::query_scalar(
+            "SELECT COALESCE((SELECT branch_id FROM users WHERE id=$1),
+                             (SELECT MIN(branch_id) FROM user_branch_memberships WHERE user_id=$1),
+                             (SELECT MIN(id) FROM branches WHERE active))"
+        ).bind(me.id).fetch_one(&mut *tx).await?,
+    };
+    let branch_active: bool = sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM branches WHERE id=$1 AND active)"
+    ).bind(branch_id).fetch_one(&mut *tx).await?;
+    if !branch_active {
+        return Err(AppError::BadRequest("branch does not exist or is inactive".into()));
+    }
+    crate::auth::ensure_branch_access(&mut *tx, &me, branch_id).await?;
     let id: i64 =
-        sqlx::query_scalar("INSERT INTO purchase_orders (supplier_id) VALUES ($1) RETURNING id")
+        sqlx::query_scalar("INSERT INTO purchase_orders (supplier_id, branch_id) VALUES ($1,$2) RETURNING id")
             .bind(req.supplier_id)
+            .bind(branch_id)
             .fetch_one(&mut *tx)
             .await?;
     for l in &req.lines {
@@ -126,16 +144,39 @@ pub async fn create(
     Ok(Json(load(&db, id).await?))
 }
 
-pub async fn list(State(db): State<Db>) -> Result<Json<Vec<Po>>> {
+pub async fn list(
+    State(db): State<Db>,
+    Extension(user): Extension<AuthUser>,
+) -> Result<Json<Vec<Po>>> {
     let rows = sqlx::query_as::<_, Po>(
-        "SELECT id,supplier_id,status,created_at,received_at FROM purchase_orders ORDER BY id DESC",
+        "SELECT id,supplier_id,branch_id,status,created_at,received_at FROM purchase_orders po
+         WHERE ($1 IN ('business_owner','administrator','admin')
+            OR EXISTS (SELECT 1 FROM user_branch_memberships mb WHERE mb.user_id=$2 AND mb.branch_id=po.branch_id)
+            OR EXISTS (SELECT 1 FROM users u WHERE u.id=$2 AND u.branch_id=po.branch_id))
+         ORDER BY id DESC",
     )
+    .bind(user.role.as_str())
+    .bind(user.id)
     .fetch_all(&db)
     .await?;
     Ok(Json(rows))
 }
 
-pub async fn get_one(State(db): State<Db>, Path(id): Path<i64>) -> Result<Json<PoDetail>> {
+pub async fn get_one(
+    State(db): State<Db>,
+    Extension(user): Extension<AuthUser>,
+    Path(id): Path<i64>,
+) -> Result<Json<PoDetail>> {
+    let branch_id: Option<i64> = sqlx::query_scalar(
+        "SELECT branch_id FROM purchase_orders WHERE id=$1"
+    ).bind(id).fetch_optional(&db).await?
+      .ok_or_else(|| AppError::NotFound("purchase order not found".into()))?;
+    if let Some(branch_id) = branch_id {
+        let mut conn = db.acquire().await?;
+        crate::auth::ensure_branch_access(&mut conn, &user, branch_id).await?;
+    } else if !matches!(user.role, crate::auth::Role::BusinessOwner | crate::auth::Role::Administrator | crate::auth::Role::Admin) {
+        return Err(AppError::Forbidden);
+    }
     Ok(Json(load(&db, id).await?))
 }
 
@@ -162,20 +203,35 @@ pub async fn receive(
     }
     let mut tx = db.begin().await?;
     crate::idempotency::once(&mut tx, me.id, &idem).await?;
-    let branch_id = req.branch_id.unwrap_or(1);
+    let order_branch: Option<i64> = sqlx::query_scalar(
+        "SELECT branch_id FROM purchase_orders WHERE id=$1 FOR UPDATE"
+    ).bind(id).fetch_optional(&mut *tx).await?
+      .ok_or_else(|| AppError::NotFound("purchase order not found".into()))?;
+    let branch_id = match req.branch_id.or(order_branch) {
+        Some(id) => id,
+        None => sqlx::query_scalar(
+            "SELECT COALESCE((SELECT branch_id FROM users WHERE id=$1),
+                             (SELECT MIN(branch_id) FROM user_branch_memberships WHERE user_id=$1),
+                             (SELECT MIN(id) FROM branches WHERE active))"
+        ).bind(me.id).fetch_one(&mut *tx).await?,
+    };
+    if order_branch.is_some_and(|existing| existing != branch_id) {
+        return Err(AppError::Conflict("purchase order belongs to a different branch".into()));
+    }
     let branch_active: bool = sqlx::query_scalar(
         "SELECT EXISTS(SELECT 1 FROM branches WHERE id=$1 AND active)"
-    )
-    .bind(branch_id)
-    .fetch_one(&mut *tx)
-    .await?;
+    ).bind(branch_id).fetch_one(&mut *tx).await?;
     if !branch_active {
         return Err(AppError::BadRequest("branch does not exist or is inactive".into()));
     }
     crate::auth::ensure_branch_access(&mut *tx, &me, branch_id).await?;
+    if order_branch.is_none() {
+        sqlx::query("UPDATE purchase_orders SET branch_id=$1 WHERE id=$2")
+            .bind(branch_id).bind(id).execute(&mut *tx).await?;
+    }
 
     let status: String = sqlx::query_scalar(
-        "SELECT status FROM purchase_orders WHERE id=$1 FOR UPDATE"
+        "SELECT status FROM purchase_orders WHERE id=$1"
     )
     .bind(id)
     .fetch_one(&mut *tx)
