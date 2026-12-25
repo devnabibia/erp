@@ -58,10 +58,14 @@ const STOCK_SELECT: &str = "SELECT p.id, p.sku, p.name, p.reorder_level, \
     COALESCE(SUM(m.qty),0)::BIGINT AS on_hand \
     FROM products p LEFT JOIN stock_balances m ON m.product_id = p.id";
 
-pub async fn stock_levels(State(db): State<Db>) -> Result<Json<Vec<StockRow>>> {
+pub async fn stock_levels(State(db): State<Db>, Extension(me): Extension<AuthUser>) -> Result<Json<Vec<StockRow>>> {
     let rows = sqlx::query_as::<_, StockRow>(&format!(
-        "{STOCK_SELECT} WHERE p.active GROUP BY p.id ORDER BY p.name"
+        "{STOCK_SELECT}
+         AND ($1 IN ('business_owner','administrator','admin')
+              OR EXISTS (SELECT 1 FROM user_branch_memberships m WHERE m.user_id=$2 AND m.branch_id=m.branch_id AND m.branch_id IS NOT NULL))
+         WHERE p.active GROUP BY p.id ORDER BY p.name"
     ))
+    .bind(me.role.as_str()).bind(me.id)
     .fetch_all(&db)
     .await?;
     Ok(Json(rows))
@@ -72,8 +76,9 @@ pub struct LowStockQuery {
     branch_id: Option<i64>,
 }
 
-pub async fn low_stock(State(db): State<Db>, Query(q): Query<LowStockQuery>) -> Result<Json<Vec<StockRow>>> {
+pub async fn low_stock(State(db): State<Db>, Extension(me): Extension<AuthUser>, Query(q): Query<LowStockQuery>) -> Result<Json<Vec<StockRow>>> {
     if let Some(id) = q.branch_id {
+        crate::auth::ensure_branch_access(&mut *db.acquire().await?, &me, id).await?;
         let active: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM branches WHERE id=$1 AND active)")
             .bind(id).fetch_one(&db).await?;
         if !active { return Err(AppError::BadRequest("branch does not exist or is inactive".into())); }
@@ -82,9 +87,12 @@ pub async fn low_stock(State(db): State<Db>, Query(q): Query<LowStockQuery>) -> 
         "SELECT p.id,p.sku,p.name,p.reorder_level,COALESCE(SUM(m.qty),0)::BIGINT AS on_hand
          FROM products p LEFT JOIN stock_balances m ON m.product_id=p.id
            AND ($1::BIGINT IS NULL OR m.branch_id=$1)
+           AND ($2 IN ('business_owner','administrator','admin')
+                OR EXISTS (SELECT 1 FROM user_branch_memberships mb WHERE mb.user_id=$3 AND mb.branch_id=m.branch_id)
+                OR EXISTS (SELECT 1 FROM users u WHERE u.id=$3 AND u.branch_id=m.branch_id))
          WHERE p.active GROUP BY p.id
          HAVING COALESCE(SUM(m.qty),0) <= p.reorder_level ORDER BY on_hand"
-    ).bind(q.branch_id).fetch_all(&db).await?;
+    ).bind(q.branch_id).bind(me.role.as_str()).bind(me.id).fetch_all(&db).await?;
     Ok(Json(rows))
 }
 
@@ -112,6 +120,7 @@ pub async fn adjust(
     let branch_active: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM branches WHERE id=$1 AND active)")
         .bind(branch_id).fetch_one(&mut *tx).await?;
     if !branch_active { return Err(AppError::BadRequest("branch does not exist or is inactive".into())); }
+    crate::auth::ensure_branch_access(&mut *tx, &me, branch_id).await?;
     // Lock the product row so concurrent stock changes for it are serialised.
     let cost: i64 = sqlx::query_scalar("SELECT cost_cents FROM products WHERE id=$1 FOR UPDATE")
         .bind(a.product_id).fetch_one(&mut *tx).await?;
@@ -181,12 +190,16 @@ pub struct MovementRow {
 }
 
 /// Latest stock ledger entries. This endpoint is mounted in the manager-only router.
-pub async fn movements(State(db): State<Db>) -> Result<Json<Vec<MovementRow>>> {
+pub async fn movements(State(db): State<Db>, Extension(me): Extension<AuthUser>) -> Result<Json<Vec<MovementRow>>> {
     let rows = sqlx::query_as::<_, MovementRow>(
         "SELECT m.id, m.product_id, p.sku, p.name, b.name AS branch, m.qty, m.kind, m.ref_id, m.note, m.created_at \
-         FROM stock_movements m JOIN products p ON p.id = m.product_id JOIN branches b ON b.id=m.branch_id \
+         FROM stock_movements m JOIN products p ON p.id = m.product_id JOIN branches b ON b.id=m.branch_id
+         WHERE $1 IN ('business_owner','administrator','admin')
+            OR EXISTS (SELECT 1 FROM user_branch_memberships mb WHERE mb.user_id=$2 AND mb.branch_id=m.branch_id)
+            OR EXISTS (SELECT 1 FROM users u WHERE u.id=$2 AND u.branch_id=m.branch_id)
          ORDER BY m.id DESC LIMIT 100",
     )
+    .bind(me.role.as_str()).bind(me.id)
     .fetch_all(&db)
     .await?;
     Ok(Json(rows))
