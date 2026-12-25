@@ -8,8 +8,8 @@ mod expenses;
 mod inventory;
 mod invoices;
 mod masters;
-mod mfa;
 mod pos;
+mod password_reset;
 mod purchasing;
 mod reports;
 mod returns;
@@ -17,7 +17,6 @@ mod security;
 mod shifts;
 mod supplier_bills;
 mod till;
-mod totp;
 
 use auth::Role;
 use axum::{
@@ -26,6 +25,8 @@ use axum::{
     routing::{get, patch, post},
     Router,
 };
+
+fn idle_secs() -> i64 { std::env::var("IDLE_TIMEOUT_SECS").ok().and_then(|v| v.parse::<i64>().ok()).unwrap_or(7200).max(1) }
 
 /// Liveness check used by Render to confirm that the HTTP process is running.
 async fn health() -> &'static str {
@@ -106,9 +107,6 @@ async fn main() -> anyhow::Result<()> {
         .route("/me", get(auth::me))
         .route("/logout", post(auth::logout))
         .route("/me/password", post(auth::change_password))
-        .route("/me/mfa/setup", post(mfa::setup))
-        .route("/me/mfa/enable", post(mfa::enable))
-        .route("/me/mfa/disable", post(mfa::disable))
         .route("/products", get(masters::list_products))
         .route("/products/:id", get(masters::get_product))
         .route("/products/by-barcode/:code", get(masters::by_barcode))
@@ -192,7 +190,6 @@ async fn main() -> anyhow::Result<()> {
         .route("/users/:id/deactivate", post(auth::deactivate_user))
         .route("/users/:id/activate", post(auth::activate_user))
         .route("/users/:id/password", post(auth::reset_password))
-        .route("/users/:id/mfa/reset", post(mfa::admin_reset))
         .route("/audit", get(audit::list))
         .route_layer(guard(Role::Admin));
 
@@ -204,6 +201,8 @@ async fn main() -> anyhow::Result<()> {
         .route("/health", get(health))
         .route("/ready", get(ready))
         .route("/login", post(auth::login))
+        .route("/password/forgot", post(password_reset::forgot))
+        .route("/password/reset", post(password_reset::reset))
         .route("/admin/recovery", post(auth::recover_admin_password))
         .merge(staff)
         .merge(manager)
@@ -217,7 +216,7 @@ async fn main() -> anyhow::Result<()> {
     tokio::spawn(async move {
         loop {
             let _ = sqlx::query("DELETE FROM sessions WHERE expires_at < now() OR last_seen < now() - make_interval(secs => $1)")
-                .bind(mfa::idle_secs() as f64).execute(&cleanup_db).await;
+                .bind(idle_secs() as f64).execute(&cleanup_db).await;
             let _ = security::prune(&cleanup_db).await;
             tokio::time::sleep(std::time::Duration::from_secs(3600)).await;
         }
