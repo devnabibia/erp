@@ -172,6 +172,7 @@ pub async fn receive(
     if !branch_active {
         return Err(AppError::BadRequest("branch does not exist or is inactive".into()));
     }
+    crate::auth::ensure_branch_access(&mut *tx, &me, branch_id).await?;
 
     let status: String = sqlx::query_scalar(
         "SELECT status FROM purchase_orders WHERE id=$1 FOR UPDATE"
