@@ -231,7 +231,10 @@ pub async fn movement(
     };
     let mut tx = db.begin().await?;
     crate::idempotency::once(&mut tx, u.id, &idem).await?;
-    let sid = open_session_id_shared(&mut tx, u.id)
+    let branch_id: i64 = sqlx::query_scalar("SELECT branch_id FROM cash_sessions WHERE user_id=$1 AND closed_at IS NULL")
+        .bind(u.id).fetch_optional(&mut *tx).await?
+        .ok_or_else(|| AppError::Conflict("open a till first".into()))?;
+    let sid = open_session_id_shared(&mut tx, u.id, branch_id)
         .await?
         .ok_or_else(|| AppError::Conflict("open a till first".into()))?;
     sqlx::query("INSERT INTO cash_movements (session_id, user_id, amount_cents, reason) VALUES ($1,$2,$3,$4)")
