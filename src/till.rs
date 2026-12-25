@@ -31,6 +31,7 @@ pub fn required() -> bool {
 pub struct Session {
     id: i64,
     user_id: i64,
+    branch_id: Option<i64>,
     opened_at: String,
     opening_float_cents: i64,
     closed_at: Option<String>,
@@ -39,12 +40,13 @@ pub struct Session {
     variance_cents: Option<i64>,
     note: Option<String>,
 }
-const SCOLS: &str = "id, user_id, opened_at, opening_float_cents, closed_at, counted_cash_cents, expected_cash_cents, variance_cents, note";
+const SCOLS: &str = "id, user_id, branch_id, opened_at, opening_float_cents, closed_at, counted_cash_cents, expected_cash_cents, variance_cents, note";
 
 #[derive(Serialize, FromRow)]
 pub struct SessionRow {
     id: i64,
     user_id: i64,
+    branch_id: Option<i64>,
     username: String,
     opened_at: String,
     opening_float_cents: i64,
@@ -53,7 +55,7 @@ pub struct SessionRow {
     expected_cash_cents: Option<i64>,
     variance_cents: Option<i64>,
 }
-const ROW_SQL: &str = "SELECT s.id, s.user_id, u.username, s.opened_at, s.opening_float_cents, s.closed_at, \
+const ROW_SQL: &str = "SELECT s.id, s.user_id, s.branch_id, u.username, s.opened_at, s.opening_float_cents, s.closed_at, \
     s.counted_cash_cents, s.expected_cash_cents, s.variance_cents FROM cash_sessions s JOIN users u ON u.id = s.user_id";
 
 #[derive(Serialize)]
@@ -124,11 +126,11 @@ async fn totals(conn: &mut PgConnection, s: &Session) -> Result<Totals> {
 }
 
 /// The user's open till, locked in shared mode (held until the transaction ends).
-pub async fn open_session_id_shared(conn: &mut PgConnection, user_id: i64) -> Result<Option<i64>> {
+pub async fn open_session_id_shared(conn: &mut PgConnection, user_id: i64, branch_id: i64) -> Result<Option<i64>> {
     Ok(sqlx::query_scalar(
-        "SELECT id FROM cash_sessions WHERE user_id=$1 AND closed_at IS NULL FOR SHARE",
+        "SELECT id FROM cash_sessions WHERE user_id=$1 AND branch_id=$2 AND closed_at IS NULL FOR SHARE",
     )
-    .bind(user_id)
+    .bind(user_id).bind(branch_id)
     .fetch_optional(conn)
     .await?)
 }
@@ -136,6 +138,7 @@ pub async fn open_session_id_shared(conn: &mut PgConnection, user_id: i64) -> Re
 #[derive(Deserialize)]
 pub struct OpenReq {
     opening_float_cents: i64,
+    branch_id: i64,
 }
 
 pub async fn open(
@@ -147,10 +150,15 @@ pub async fn open(
         return Err(AppError::BadRequest("opening float must be >= 0".into()));
     }
     let mut tx = db.begin().await?;
+    crate::auth::ensure_branch_access(&mut tx, &u, b.branch_id).await?;
+    let active: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM branches WHERE id=$1 AND active)")
+        .bind(b.branch_id).fetch_one(&mut *tx).await?;
+    if !active { return Err(AppError::BadRequest("branch does not exist or is inactive".into())); }
     let s = sqlx::query_as::<_, Session>(&format!(
-        "INSERT INTO cash_sessions (user_id, opening_float_cents) VALUES ($1,$2) RETURNING {SCOLS}"
+        "INSERT INTO cash_sessions (user_id, branch_id, opening_float_cents) VALUES ($1,$2,$3) RETURNING {SCOLS}"
     ))
     .bind(u.id)
+    .bind(b.branch_id)
     .bind(b.opening_float_cents)
     .fetch_one(&mut *tx)
     .await
