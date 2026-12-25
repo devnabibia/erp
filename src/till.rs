@@ -203,7 +203,7 @@ pub struct MoveReq {
 pub async fn movement(
     State(db): State<Db>,
     Extension(u): Extension<AuthUser>,
-    Json(b): Json<MoveReq>,
+    idem: crate::idempotency::Key, Json(b): Json<MoveReq>,
 ) -> Result<Json<Value>> {
     if b.amount_cents <= 0 {
         return Err(AppError::BadRequest("amount must be > 0".into()));
@@ -211,6 +211,7 @@ pub async fn movement(
     if b.reason.trim().is_empty() {
         return Err(AppError::BadRequest("a reason is required".into()));
     }
+    crate::masters::check_len("reason", Some(&b.reason), 500)?;
     let signed = match b.direction.as_str() {
         "in" => b.amount_cents,
         "out" => -b.amount_cents,
@@ -221,6 +222,7 @@ pub async fn movement(
         }
     };
     let mut tx = db.begin().await?;
+    crate::idempotency::once(&mut tx, u.id, &idem).await?;
     let sid = open_session_id_shared(&mut tx, u.id)
         .await?
         .ok_or_else(|| AppError::Conflict("open a till first".into()))?;

@@ -50,4 +50,8 @@ SELECT 'goods received not invoiced differs from unbilled receipts', CASE
      = (SELECT COALESCE(SUM(l.received_qty * l.unit_cost_cents), 0) FROM purchase_order_lines l
           WHERE NOT EXISTS (SELECT 1 FROM supplier_bills b WHERE b.purchase_order_id = l.po_id)) THEN 0 ELSE 1 END
 UNION ALL
+SELECT 'stock totals that differ from the movement history', COUNT(*) FROM (
+  SELECT product_id, branch_id, SUM(qty) q FROM stock_movements GROUP BY 1, 2) h
+  FULL JOIN stock_balances b USING (product_id, branch_id) WHERE COALESCE(h.q, 0) <> COALESCE(b.qty, 0)
+UNION ALL
 SELECT 'no active admin user', CASE WHEN EXISTS (SELECT 1 FROM users WHERE role = 'admin' AND active) THEN 0 ELSE 1 END;

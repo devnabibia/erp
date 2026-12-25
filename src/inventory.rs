@@ -15,7 +15,7 @@ use sqlx::FromRow;
 pub async fn blend_cost(conn: &mut sqlx::PgConnection, product_id: i64, qty: i64, unit_cost: i64) -> Result<()> {
     let cost: i64 = sqlx::query_scalar("SELECT cost_cents FROM products WHERE id=$1 FOR UPDATE")
         .bind(product_id).fetch_one(&mut *conn).await?;
-    let on_hand: i64 = sqlx::query_scalar("SELECT COALESCE(SUM(qty),0)::BIGINT FROM stock_movements WHERE product_id=$1")
+    let on_hand: i64 = sqlx::query_scalar("SELECT COALESCE(SUM(qty),0)::BIGINT FROM stock_balances WHERE product_id=$1")
         .bind(product_id).fetch_one(&mut *conn).await?;
     sqlx::query("UPDATE products SET cost_cents=$1 WHERE id=$2")
         .bind(average_cost(on_hand, cost, qty, unit_cost)).bind(product_id)
@@ -56,7 +56,7 @@ pub struct StockRow {
 
 const STOCK_SELECT: &str = "SELECT p.id, p.sku, p.name, p.reorder_level, \
     COALESCE(SUM(m.qty),0)::BIGINT AS on_hand \
-    FROM products p LEFT JOIN stock_movements m ON m.product_id = p.id";
+    FROM products p LEFT JOIN stock_balances m ON m.product_id = p.id";
 
 pub async fn stock_levels(State(db): State<Db>) -> Result<Json<Vec<StockRow>>> {
     let rows = sqlx::query_as::<_, StockRow>(&format!(
@@ -80,7 +80,7 @@ pub async fn low_stock(State(db): State<Db>, Query(q): Query<LowStockQuery>) -> 
     }
     let rows = sqlx::query_as::<_, StockRow>(
         "SELECT p.id,p.sku,p.name,p.reorder_level,COALESCE(SUM(m.qty),0)::BIGINT AS on_hand
-         FROM products p LEFT JOIN stock_movements m ON m.product_id=p.id
+         FROM products p LEFT JOIN stock_balances m ON m.product_id=p.id
            AND ($1::BIGINT IS NULL OR m.branch_id=$1)
          WHERE p.active GROUP BY p.id
          HAVING COALESCE(SUM(m.qty),0) <= p.reorder_level ORDER BY on_hand"
@@ -100,12 +100,14 @@ pub struct Adjust {
 pub async fn adjust(
     State(db): State<Db>,
     Extension(me): Extension<AuthUser>,
-    Json(a): Json<Adjust>,
+    idem: crate::idempotency::Key, Json(a): Json<Adjust>,
 ) -> Result<Json<StockRow>> {
     if a.qty == 0 {
         return Err(AppError::BadRequest("qty must be non-zero".into()));
     }
+    crate::masters::check_len("note", a.note.as_deref(), 500)?;
     let mut tx = db.begin().await?;
+    crate::idempotency::once(&mut tx, me.id, &idem).await?;
     let branch_id = a.branch_id.unwrap_or(1);
     let branch_active: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM branches WHERE id=$1 AND active)")
         .bind(branch_id).fetch_one(&mut *tx).await?;
@@ -114,7 +116,7 @@ pub async fn adjust(
     let cost: i64 = sqlx::query_scalar("SELECT cost_cents FROM products WHERE id=$1 FOR UPDATE")
         .bind(a.product_id).fetch_one(&mut *tx).await?;
     let on_hand: i64 = sqlx::query_scalar(
-        "SELECT COALESCE(SUM(qty),0)::BIGINT FROM stock_movements WHERE product_id=$1 AND branch_id=$2",
+        "SELECT COALESCE((SELECT qty FROM stock_balances WHERE product_id=$1 AND branch_id=$2),0)",
     )
     .bind(a.product_id)
     .bind(branch_id)
@@ -157,7 +159,7 @@ pub async fn adjust(
     tx.commit().await?;
     let row = sqlx::query_as::<_, StockRow>(
         "SELECT p.id,p.sku,p.name,p.reorder_level,COALESCE(SUM(m.qty),0)::BIGINT AS on_hand
-         FROM products p LEFT JOIN stock_movements m ON m.product_id=p.id AND m.branch_id=$2
+         FROM products p LEFT JOIN stock_balances m ON m.product_id=p.id AND m.branch_id=$2
          WHERE p.id=$1 GROUP BY p.id"
     ).bind(a.product_id).bind(branch_id).fetch_one(&db).await?;
     Ok(Json(row))

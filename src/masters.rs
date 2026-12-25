@@ -20,9 +20,18 @@ pub struct Product {
     name: String,
     barcode: Option<String>,
     price_cents: i64,
-    cost_cents: i64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    cost_cents: Option<i64>,
     reorder_level: i64,
     active: bool,
+}
+
+/// Cost prices (and so margins) are for managers.
+fn visible_to(user: &AuthUser, mut p: Product) -> Product {
+    if user.role < crate::auth::Role::Manager {
+        p.cost_cents = None;
+    }
+    p
 }
 
 #[derive(Deserialize)]
@@ -39,6 +48,13 @@ pub struct NewProduct {
 
 const PCOLS: &str = "id, sku, name, barcode, price_cents, cost_cents, reorder_level, active";
 
+pub(crate) fn check_len(field: &str, v: Option<&str>, max: usize) -> Result<()> {
+    if v.is_some_and(|s| s.chars().count() > max) {
+        return Err(AppError::BadRequest(format!("{field} must be {max} characters or fewer")));
+    }
+    Ok(())
+}
+
 /// Blank barcodes are stored as NULL so they never collide with each other.
 fn clean(s: Option<String>) -> Option<String> {
     s.map(|x| x.trim().to_string()).filter(|x| !x.is_empty())
@@ -52,6 +68,9 @@ pub async fn create_product(
     if p.sku.trim().is_empty() || p.name.trim().is_empty() {
         return Err(AppError::BadRequest("sku and name are required".into()));
     }
+    check_len("sku", Some(&p.sku), 64)?;
+    check_len("name", Some(&p.name), 200)?;
+    check_len("barcode", p.barcode.as_deref(), 64)?;
     if p.price_cents < 0 || p.cost_cents < 0 || p.reorder_level < 0 {
         return Err(AppError::BadRequest("amounts must be >= 0".into()));
     }
@@ -74,30 +93,41 @@ pub async fn create_product(
     Ok(Json(row))
 }
 
-pub async fn list_products(State(db): State<Db>) -> Result<Json<Vec<Product>>> {
+pub async fn list_products(
+    State(db): State<Db>,
+    Extension(me): Extension<AuthUser>,
+) -> Result<Json<Vec<Product>>> {
     let rows = sqlx::query_as::<_, Product>(&format!("SELECT {PCOLS} FROM products ORDER BY name"))
         .fetch_all(&db)
         .await?;
-    Ok(Json(rows))
+    Ok(Json(rows.into_iter().map(|p| visible_to(&me, p)).collect()))
 }
 
-pub async fn get_product(State(db): State<Db>, Path(id): Path<i64>) -> Result<Json<Product>> {
+pub async fn get_product(
+    State(db): State<Db>,
+    Extension(me): Extension<AuthUser>,
+    Path(id): Path<i64>,
+) -> Result<Json<Product>> {
     let row = sqlx::query_as::<_, Product>(&format!("SELECT {PCOLS} FROM products WHERE id=$1"))
         .bind(id)
         .fetch_one(&db)
         .await?;
-    Ok(Json(row))
+    Ok(Json(visible_to(&me, row)))
 }
 
 /// Scanner lookup: exact barcode match on an active product.
-pub async fn by_barcode(State(db): State<Db>, Path(code): Path<String>) -> Result<Json<Product>> {
+pub async fn by_barcode(
+    State(db): State<Db>,
+    Extension(me): Extension<AuthUser>,
+    Path(code): Path<String>,
+) -> Result<Json<Product>> {
     let row = sqlx::query_as::<_, Product>(&format!(
         "SELECT {PCOLS} FROM products WHERE barcode=$1 AND active"
     ))
     .bind(code.trim())
     .fetch_one(&db)
     .await?;
-    Ok(Json(row))
+    Ok(Json(visible_to(&me, row)))
 }
 
 /// Partial update: omitted fields stay as they are. `barcode: ""` clears the barcode.
@@ -122,6 +152,8 @@ pub async fn patch_product(
     if p.name.as_deref().is_some_and(|n| n.trim().is_empty()) {
         return Err(AppError::BadRequest("name cannot be empty".into()));
     }
+    check_len("name", p.name.as_deref(), 200)?;
+    check_len("barcode", p.barcode.as_deref(), 64)?;
     let mut tx = db.begin().await?;
     let old = sqlx::query_as::<_, Product>(&format!(
         "SELECT {PCOLS} FROM products WHERE id=$1 FOR UPDATE"
@@ -205,6 +237,8 @@ pub struct PatchParty {
 }
 
 fn check_party(name: Option<&str>, email: Option<&str>) -> Result<()> {
+    check_len("name", name, 200)?;
+    check_len("email", email, 254)?;
     if name.is_some_and(|n| n.trim().is_empty()) {
         return Err(AppError::BadRequest("name is required".into()));
     }
@@ -218,6 +252,7 @@ macro_rules! party_handlers {
     ($table:literal, $create:ident, $list:ident, $patch:ident) => {
         pub async fn $create(State(db): State<Db>, Json(p): Json<NewParty>) -> Result<Json<Party>> {
             check_party(Some(&p.name), p.email.as_deref())?;
+            check_len("phone", p.phone.as_deref(), 40)?;
             let row = sqlx::query_as::<_, Party>(concat!(
                 "INSERT INTO ", $table, " (name,email,phone) VALUES ($1,$2,$3) RETURNING id,name,email,phone"))
                 .bind(p.name.trim()).bind(clean(p.email)).bind(clean(p.phone))
@@ -232,6 +267,7 @@ macro_rules! party_handlers {
         }
         pub async fn $patch(State(db): State<Db>, Path(id): Path<i64>, Json(p): Json<PatchParty>) -> Result<Json<Party>> {
             check_party(p.name.as_deref(), p.email.as_deref())?;
+            check_len("phone", p.phone.as_deref(), 40)?;
             let row = sqlx::query_as::<_, Party>(concat!(
                 "UPDATE ", $table, " SET name = COALESCE($1, name), ",
                 "email = CASE WHEN $2::text IS NULL THEN email WHEN $2::text = '' THEN NULL ELSE $2::text END, ",

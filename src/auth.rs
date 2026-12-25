@@ -201,6 +201,15 @@ pub async fn login(
     if let Some(secs) = crate::security::blocked(&db, &ip, username).await? {
         return Err(AppError::TooMany(secs));
     }
+    let _attempt = crate::limits::Attempt::start(
+        format!("{ip}|{}", username.to_lowercase()),
+        5,
+    )?;
+    let slot = crate::limits::hash_permit().await?;
+    // Check again: failures may have been recorded while this request waited its turn.
+    if let Some(secs) = crate::security::blocked(&db, &ip, username).await? {
+        return Err(AppError::TooMany(secs));
+    }
     let row: Option<(i64, String, String)> =
         sqlx::query_as("SELECT id, password_hash, role FROM users WHERE username=$1 AND active")
             .bind(username)
@@ -212,18 +221,17 @@ pub async fn login(
             DUMMY_HASH.get().cloned().unwrap_or_default(),
             l.password.clone(),
         );
-        let _ = tokio::task::spawn_blocking(move || verify(&dummy, &pw)).await;
+        let (_, _slot) = crate::limits::hashing(slot, move || verify(&dummy, &pw)).await?;
         reject_login(&db, username, None, "unknown or inactive user", &ip).await;
         return Err(AppError::Unauthorized);
     };
     let (pw, checked) = (l.password.clone(), phash.clone());
-    let ok = tokio::task::spawn_blocking(move || verify(&checked, &pw))
-        .await
-        .unwrap_or(false);
+    let (ok, slot) = crate::limits::hashing(slot, move || verify(&checked, &pw)).await?;
     if !ok {
         reject_login(&db, username, Some(uid), "wrong password", &ip).await;
         return Err(AppError::Unauthorized);
     }
+    drop(slot);
 
     let mut tx = db.begin().await?;
     let unchanged: bool = sqlx::query_scalar("SELECT active AND password_hash = $2 FROM users WHERE id = $1")
@@ -275,7 +283,8 @@ pub async fn me(
 ) -> Result<Json<serde_json::Value>> {
     let role = format!("{:?}", u.role).to_lowercase();
     let email: Option<String> = sqlx::query_scalar("SELECT email FROM users WHERE id=$1").bind(u.id).fetch_one(&db).await?;
-    Ok(Json(serde_json::json!({ "id": u.id, "username": u.username, "email": email, "role": role })))
+    let branch_id: Option<i64> = sqlx::query_scalar("SELECT branch_id FROM users WHERE id=$1").bind(u.id).fetch_one(&db).await?;
+    Ok(Json(serde_json::json!({ "id": u.id, "username": u.username, "email": email, "role": role, "branch_id": branch_id })))
 }
 
 #[derive(Deserialize)]
@@ -290,6 +299,7 @@ pub struct UserRow {
     username: String,
     role: String,
     active: bool,
+    branch_id: Option<i64>,
 }
 
 pub async fn create_user(
@@ -312,12 +322,12 @@ pub async fn create_user(
         ));
     }
     let pw = u.password.clone();
-    let hash = tokio::task::spawn_blocking(move || hash_password(&pw))
-        .await
-        .map_err(|_| AppError::BadRequest("hash failed".into()))??;
+    let slot = crate::limits::hash_permit().await?;
+    let (hash, _) = crate::limits::hashing(slot, move || hash_password(&pw)).await?;
+    let hash = hash?;
     let mut tx = db.begin().await?;
     let row = sqlx::query_as::<_, UserRow>(
-        "INSERT INTO users (username, password_hash, role) VALUES ($1,$2,$3) RETURNING id, username, role, active")
+        "INSERT INTO users (username, password_hash, role) VALUES ($1,$2,$3) RETURNING id, username, role, active, branch_id")
         .bind(u.username.trim()).bind(hash).bind(&u.role).fetch_one(&mut *tx).await?;
     audit::log(
         &mut tx,
@@ -335,11 +345,38 @@ pub async fn create_user(
 pub async fn list_users(State(db): State<Db>) -> Result<Json<Vec<UserRow>>> {
     Ok(Json(
         sqlx::query_as::<_, UserRow>(
-            "SELECT id, username, role, active FROM users ORDER BY id",
+            "SELECT id, username, role, active, branch_id FROM users ORDER BY id",
         )
         .fetch_all(&db)
         .await?,
     ))
+}
+
+#[derive(Deserialize)]
+pub struct SetBranch {
+    branch_id: Option<i64>,
+}
+
+/// Restricts a cashier's sales to one branch; null removes the restriction.
+pub async fn set_branch(
+    State(db): State<Db>,
+    Extension(me): Extension<AuthUser>,
+    Path(id): Path<i64>,
+    Json(b): Json<SetBranch>,
+) -> Result<Json<serde_json::Value>> {
+    let mut tx = db.begin().await?;
+    let n = sqlx::query("UPDATE users SET branch_id=$1 WHERE id=$2")
+        .bind(b.branch_id)
+        .bind(id)
+        .execute(&mut *tx)
+        .await?
+        .rows_affected();
+    if n == 0 {
+        return Err(AppError::NotFound("user not found".into()));
+    }
+    audit::log(&mut tx, Some(&me), "user.branch", "user", Some(id), serde_json::json!({"branch_id": b.branch_id})).await?;
+    tx.commit().await?;
+    Ok(Json(serde_json::json!({ "id": id, "branch_id": b.branch_id })))
 }
 
 pub async fn deactivate_user(
@@ -422,9 +459,9 @@ async fn set_password(db: &Db, id: i64, pw: &str, actor: &AuthUser, action: &str
     };
     check_password(pw, &uname)?;
     let pw = pw.to_string();
-    let hash = tokio::task::spawn_blocking(move || hash_password(&pw))
-        .await
-        .map_err(|_| AppError::BadRequest("hash failed".into()))??;
+    let slot = crate::limits::hash_permit().await?;
+    let (hash, _) = crate::limits::hashing(slot, move || hash_password(&pw)).await?;
+    let hash = hash?;
     let mut tx = db.begin().await?;
     let n = sqlx::query("UPDATE users SET password_hash=$1 WHERE id=$2")
         .bind(hash)
@@ -451,6 +488,48 @@ async fn set_password(db: &Db, id: i64, pw: &str, actor: &AuthUser, action: &str
     Ok(n)
 }
 
+/// Re-checks the signed-in user's password before a sensitive account change, with the sign-in rate limits.
+pub(crate) async fn require_password(
+    db: &Db,
+    u: &AuthUser,
+    peer: SocketAddr,
+    headers: &HeaderMap,
+    password: &str,
+    failed_action: &str,
+) -> Result<()> {
+    if password.chars().count() > 128 {
+        return Err(AppError::BadRequest("current password is incorrect".into()));
+    }
+    let ip = crate::security::client_ip(headers, peer);
+    let _attempt = crate::limits::Attempt::start(format!("pw|{}", u.id), 2)?;
+    let slot = crate::limits::hash_permit().await?;
+    if let Some(secs) = crate::security::blocked(db, &ip, &u.username).await? {
+        return Err(AppError::TooMany(secs));
+    }
+    let phash: String = sqlx::query_scalar("SELECT password_hash FROM users WHERE id=$1")
+        .bind(u.id)
+        .fetch_one(db)
+        .await?;
+    let cur = password.to_string();
+    let (ok, _slot) = crate::limits::hashing(slot, move || verify(&phash, &cur)).await?;
+    if !ok {
+        crate::security::record_failure(db, &ip, &u.username).await?;
+        if let Ok(mut c) = db.acquire().await {
+            let _ = audit::log(
+                &mut c,
+                Some(u),
+                failed_action,
+                "user",
+                Some(u.id),
+                serde_json::json!({"reason": "wrong current password"}),
+            )
+            .await;
+        }
+        return Err(AppError::BadRequest("current password is incorrect".into()));
+    }
+    Ok(())
+}
+
 #[derive(Deserialize)]
 pub struct ChangePw {
     current: String,
@@ -465,33 +544,7 @@ pub async fn change_password(
     headers: HeaderMap,
     Json(b): Json<ChangePw>,
 ) -> Result<Json<serde_json::Value>> {
-    let ip = crate::security::client_ip(&headers, peer);
-    if let Some(secs) = crate::security::blocked(&db, &ip, &u.username).await? {
-        return Err(AppError::TooMany(secs));
-    }
-    let phash: String = sqlx::query_scalar("SELECT password_hash FROM users WHERE id=$1")
-        .bind(u.id)
-        .fetch_one(&db)
-        .await?;
-    let cur = b.current.clone();
-    let ok = tokio::task::spawn_blocking(move || verify(&phash, &cur))
-        .await
-        .unwrap_or(false);
-    if !ok {
-        crate::security::record_failure(&db, &ip, &u.username).await?;
-        if let Ok(mut c) = db.acquire().await {
-            let _ = audit::log(
-                &mut c,
-                Some(&u),
-                "user.password_change_failed",
-                "user",
-                Some(u.id),
-                serde_json::json!({"reason": "wrong current password"}),
-            )
-            .await;
-        }
-        return Err(AppError::BadRequest("current password is incorrect".into()));
-    }
+    require_password(&db, &u, peer, &headers, &b.current, "user.password_change_failed").await?;
     set_password(&db, u.id, &b.new, &u, "user.password_change").await?;
     Ok(Json(
         serde_json::json!({ "ok": true, "note": "all sessions ended; sign in again" }),
@@ -560,9 +613,9 @@ pub async fn recover_admin_password(
 
     check_password(&body.password, "admin")?;
     let password = body.password.clone();
-    let new_hash = tokio::task::spawn_blocking(move || hash_password(&password))
-        .await
-        .map_err(|_| AppError::BadRequest("password hashing failed".into()))??;
+    let slot = crate::limits::hash_permit().await?;
+    let (new_hash, _) = crate::limits::hashing(slot, move || hash_password(&password)).await?;
+    let new_hash = new_hash?;
     let fingerprint = hex(&expected_hash);
     let mut tx = db.begin().await?;
     sqlx::query("SELECT pg_advisory_xact_lock(74192831)")

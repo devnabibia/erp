@@ -6,7 +6,7 @@ services:
       POSTGRES_USER: erp
       POSTGRES_PASSWORD: erp
       POSTGRES_DB: erp
-    ports: ["5432:5432"]
+    ports: ["127.0.0.1:5432:5432"]
     volumes: [erpdata:/var/lib/postgresql/data]
 volumes:
   erpdata:

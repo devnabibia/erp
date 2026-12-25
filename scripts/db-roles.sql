@@ -20,3 +20,6 @@ REVOKE ALL ON erp._sqlx_migrations FROM :"app";
 --   GRANT SELECT ON ALL TABLES IN SCHEMA erp TO erp_backup;
 --   GRANT pg_read_all_data TO erp_backup; -- includes migration metadata
 -- Keep backup credentials separate from the running application.
+
+-- Stock balances are maintained only by the trigger on stock_movements.
+REVOKE INSERT, UPDATE, DELETE, TRUNCATE ON erp.stock_balances FROM :"app";

@@ -3,10 +3,13 @@ mod accounting;
 mod branches;
 mod auth;
 mod db;
+mod dbtools;
 mod error;
 mod expenses;
+mod idempotency;
 mod inventory;
 mod invoices;
+mod limits;
 mod masters;
 mod pos;
 mod password_reset;
@@ -41,6 +44,8 @@ async fn ready(
         "SELECT to_regclass('erp.users') IS NOT NULL
             AND to_regclass('erp.products') IS NOT NULL
             AND to_regclass('erp.purchase_order_lines') IS NOT NULL
+            AND to_regclass('erp.stock_balances') IS NOT NULL
+            AND to_regclass('erp.idempotency_keys') IS NOT NULL
             AND EXISTS (
                 SELECT 1 FROM information_schema.columns
                 WHERE table_schema='erp'
@@ -77,6 +82,41 @@ async fn ready(
     }
 }
 
+/// Listens with a deeper accept queue than the default, for when many clients connect at the same moment.
+async fn listen(addr: &str) -> anyhow::Result<tokio::net::TcpListener> {
+    let mut last = None;
+    for a in tokio::net::lookup_host(addr).await? {
+        let socket = if a.is_ipv4() {
+            tokio::net::TcpSocket::new_v4()?
+        } else {
+            tokio::net::TcpSocket::new_v6()?
+        };
+        #[cfg(unix)]
+        socket.set_reuseaddr(true)?;
+        match socket.bind(a).and_then(|()| socket.listen(4096)) {
+            Ok(l) => return Ok(l),
+            Err(e) => last = Some(e),
+        }
+    }
+    Err(match last {
+        Some(e) => e.into(),
+        None => anyhow::anyhow!("cannot resolve {addr}"),
+    })
+}
+
+/// Lets requests in progress finish when the service is restarted or redeployed.
+async fn shutdown_signal() {
+    #[cfg(unix)]
+    {
+        use tokio::signal::unix::{signal, SignalKind};
+        if let Ok(mut term) = signal(SignalKind::terminate()) {
+            tokio::select! { _ = term.recv() => {}, _ = tokio::signal::ctrl_c() => {} }
+            return;
+        }
+    }
+    let _ = tokio::signal::ctrl_c().await;
+}
+
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
     if std::env::args().nth(1).as_deref() == Some("migrate") {
@@ -87,6 +127,18 @@ async fn main() -> anyhow::Result<()> {
             })?;
         db::migrate_only(&url).await?;
         println!("migrations are up to date");
+        if let Ok(app) = std::env::var("APP_DATABASE_URL") {
+            dbtools::grant(&url, &app).await?;
+        }
+        return Ok(());
+    }
+    if std::env::args().nth(1).as_deref() == Some("check") {
+        let url = std::env::var("APP_DATABASE_URL")
+            .or_else(|_| std::env::var("DATABASE_URL"))
+            .map_err(|_| anyhow::anyhow!("set APP_DATABASE_URL or DATABASE_URL"))?;
+        if !dbtools::check(&url).await? {
+            std::process::exit(1);
+        }
         return Ok(());
     }
     let default_url = "postgres://erp:erp@localhost/erp";
@@ -190,6 +242,7 @@ async fn main() -> anyhow::Result<()> {
         .route("/users", post(auth::create_user).get(auth::list_users))
         .route("/users/:id/deactivate", post(auth::deactivate_user))
         .route("/users/:id/activate", post(auth::activate_user))
+        .route("/users/:id/branch", post(auth::set_branch))
         .route("/users/:id/password", post(auth::reset_password))
         .route("/audit", get(audit::list))
         .route_layer(guard(Role::Admin));
@@ -209,7 +262,11 @@ async fn main() -> anyhow::Result<()> {
         .merge(manager)
         .merge(admin)
         .layer(DefaultBodyLimit::max(256 * 1024))
+        .layer(from_fn(idempotency::capture))
+        .layer(from_fn(limits::guard))
         .layer(from_fn(security::headers))
+        // Smaller page and lists on slow connections.
+        .layer(tower_http::compression::CompressionLayer::new())
         .with_state(pool.clone());
 
     // Expired sessions are useless; delete them hourly so the table stays small.
@@ -219,6 +276,7 @@ async fn main() -> anyhow::Result<()> {
             let _ = sqlx::query("DELETE FROM sessions WHERE expires_at < now() OR last_seen < now() - make_interval(secs => $1)")
                 .bind(idle_secs() as f64).execute(&cleanup_db).await;
             let _ = security::prune(&cleanup_db).await;
+            let _ = sqlx::query("DELETE FROM idempotency_keys WHERE created_at < now() - interval '1 day'").execute(&cleanup_db).await;
             tokio::time::sleep(std::time::Duration::from_secs(3600)).await;
         }
     });
@@ -227,12 +285,13 @@ async fn main() -> anyhow::Result<()> {
     let addr = std::env::var("BIND")
         .or_else(|_| std::env::var("PORT").map(|port| format!("0.0.0.0:{port}")))
         .unwrap_or_else(|_| "0.0.0.0:3000".into());
-    let listener = tokio::net::TcpListener::bind(&addr).await?;
+    let listener = listen(&addr).await?;
     println!("ERP listening on http://{addr}");
     axum::serve(
         listener,
         app.into_make_service_with_connect_info::<std::net::SocketAddr>(),
     )
+    .with_graceful_shutdown(shutdown_signal())
     .await?;
     Ok(())
 }
