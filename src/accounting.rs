@@ -392,7 +392,7 @@ pub async fn balance_sheet(
                 COALESCE(SUM(l.credit_cents),0)::BIGINT
          FROM gl_accounts a
          LEFT JOIN (
-             SELECT l.account_id,l.debit_cents,l.credit_cents
+             SELECT l.account_id,l.debit_cents,l.credit_cents,l.business_id
              FROM journal_lines l
              JOIN journal_entries j ON j.id=l.journal_entry_id
              WHERE j.status='posted' AND j.entry_date <= $1::date AND j.business_id=$2 AND l.business_id=$2
@@ -465,7 +465,7 @@ pub async fn income_statement(
                 COALESCE(SUM(l.credit_cents),0)::BIGINT
          FROM gl_accounts a
          LEFT JOIN (
-             SELECT l.account_id,l.debit_cents,l.credit_cents
+             SELECT l.account_id,l.debit_cents,l.credit_cents,l.business_id
              FROM journal_lines l
              JOIN journal_entries j ON j.id=l.journal_entry_id
              WHERE j.status='posted' AND j.entry_date >= $1::date AND j.entry_date < ($2::date + 1) AND j.business_id=$3 AND l.business_id=$3
