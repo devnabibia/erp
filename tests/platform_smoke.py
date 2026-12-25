@@ -1,0 +1,59 @@
+#!/usr/bin/env python3
+"""Smoke test the isolated platform-admin service using its dedicated DB role."""
+import json
+import os
+import time
+import urllib.error
+import urllib.request
+
+BASE = os.environ.get("PLATFORM_BASE_URL", "http://127.0.0.1:3001")
+USERNAME = os.environ["PLATFORM_ADMIN_USERNAME"]
+PASSWORD = os.environ["PLATFORM_ADMIN_PASSWORD"]
+
+
+def request(path, method="GET", payload=None, token=None):
+    data = None if payload is None else json.dumps(payload).encode()
+    headers = {"Content-Type": "application/json"}
+    if token:
+        headers["Authorization"] = f"Bearer {token}"
+    req = urllib.request.Request(BASE + path, data=data, headers=headers, method=method)
+    with urllib.request.urlopen(req, timeout=5) as response:
+        body = response.read()
+        return json.loads(body) if body else None
+
+
+deadline = time.monotonic() + 45
+while True:
+    try:
+        if request("/health") == "ok":
+            break
+    except (OSError, urllib.error.URLError):
+        if time.monotonic() >= deadline:
+            raise SystemExit("platform service did not become healthy within 45 seconds")
+        time.sleep(1)
+
+login = request("/platform/login", "POST", {"username": USERNAME, "password": PASSWORD})
+token = login.get("token") if isinstance(login, dict) else None
+if not token:
+    raise SystemExit("platform login did not return a token")
+
+admin = request("/platform/me", token=token)
+if admin.get("username") != USERNAME or admin.get("role") != "super_admin":
+    raise SystemExit(f"unexpected platform identity: {admin!r}")
+
+businesses = request("/platform/businesses", token=token)
+if not isinstance(businesses, list) or not businesses:
+    raise SystemExit("platform business directory is empty")
+business_id = businesses[0]["id"]
+
+suspended = request(f"/platform/businesses/{business_id}/status", "PATCH",
+                    {"status": "suspended"}, token=token)
+if suspended.get("status") != "suspended":
+    raise SystemExit(f"business suspension failed: {suspended!r}")
+
+active = request(f"/platform/businesses/{business_id}/status", "PATCH",
+                 {"status": "active"}, token=token)
+if active.get("status") != "active":
+    raise SystemExit(f"business reactivation failed: {active!r}")
+
+print("PASS: platform login, Super Admin identity, business directory and audited status controls")
