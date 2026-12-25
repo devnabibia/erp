@@ -585,6 +585,7 @@ async function buyOrders(){
   setProducts(p);const S=Object.fromEntries(sup.map(s=>[s.id,s.name]));
   $('#purchase-content').innerHTML=`<div class="cols"><form class="card" id="sf"><h3>New supplier</h3><label>Name<input id="s1" required></label><label>Email<input id="s2" type="email"></label><button class="pri">Add supplier</button></form>
   <div class="card"><h3>New purchase order</h3><label>Supplier<select id="o1">${sup.map(s=>`<option value="${s.id}">${esc(s.name)}</option>`).join('')}</select></label>
+  <label>Receiving branch<select id="po-branch">${branchList.map(b=>`<option value="${b.id}">${esc(b.name)}</option>`).join('')}</select></label>
   <label>Product<select id="o2">${p.map(x=>`<option value="${x.id}">${esc(x.name)}</option>`).join('')}</select></label>
   <label>Quantity<input id="o3" type="number" min="1" value="1"></label><label>Unit cost<input id="o4" type="number" min="0" step="0.01" value="0"></label>
   <button class="sm" id="oadd" type="button">Add line</button><div id="olines"></div><button class="pri" id="osave">Create order</button></div></div>
@@ -602,7 +603,7 @@ async function buyOrders(){
     if(!+$('#o1').value)return toast('Add a supplier first',1);
     if(!poLines.length)return toast('Add a product',1);
     const button=$('#osave');button.disabled=true;button.textContent='Saving…';
-    try{await api('/purchase-orders',{method:'POST',body:{supplier_id:+$('#o1').value,lines:poLines}});poLines=[];toast('Order created');buy()}
+    try{await api('/purchase-orders',{method:'POST',body:{supplier_id:+$('#o1').value,branch_id:+$('#po-branch').value,lines:poLines}});poLines=[];toast('Order created');buy()}
     catch(x){toast(x.message,1);button.disabled=false;button.textContent='Create order'}
   };
   document.querySelectorAll('[data-po-view]').forEach(b=>b.onclick=async()=>{
@@ -622,7 +623,8 @@ async function buyOrders(){
     try{
       const order=await api('/purchase-orders/'+b.dataset.r);
       const names=Object.fromEntries(prods.map(p=>[p.id,p.name]));
-      panel.innerHTML='<div class="card"><h3>Receive purchase order #'+order.id+'</h3><p class="mut">Enter quantities received</p>'+
+      if(order.branch_id){$('#receive-branch').value=order.branch_id;$('#receive-branch').disabled=true}else{$('#receive-branch').disabled=false}
+      panel.innerHTML='<div class="card"><h3>Receive purchase order #'+order.id+'</h3><p class="mut">Receiving branch: '+esc(branchList.find(x=>x.id===+$('#receive-branch').value)?.name||'Select branch')+'</p><p class="mut">Enter quantities received</p>'+
         '<form id="po-receive-form"><table><tr><th>Product</th><th class="num">Outstanding</th><th class="num">Receive now</th></tr>'+
         order.lines.filter(line=>line.qty>line.received_qty).map(line=>'<tr><td>'+esc(names[line.product_id]||('Product '+line.product_id))+'</td><td class="num">'+(line.qty-line.received_qty)+'</td><td><input type="number" min="0" max="'+(line.qty-line.received_qty)+'" step="1" value="0" data-receive-line="'+line.id+'" style="width:90px"></td></tr>').join('')+
         '</table><button class="pri">Receive</button></form></div>';
