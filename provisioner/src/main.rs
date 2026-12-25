@@ -70,6 +70,34 @@ struct Tenant {
 #[derive(Deserialize)]
 struct Transition { to_state: String, note: String }
 
+#[derive(Serialize)]
+struct ProvisioningReadiness {
+    supabase_access_token: bool,
+    supabase_organization_slug: bool,
+    render_api_key: bool,
+    render_owner_id: bool,
+    erp_repository_url: bool,
+    erp_branch: bool,
+    ready: bool,
+}
+
+async fn provisioning_readiness() -> Json<ProvisioningReadiness> {
+    let present = |key: &str| env::var(key).map(|v| !v.trim().is_empty()).unwrap_or(false);
+    let status = ProvisioningReadiness {
+        supabase_access_token: present("SUPABASE_ACCESS_TOKEN"),
+        supabase_organization_slug: present("SUPABASE_ORG_SLUG"),
+        render_api_key: present("RENDER_API_KEY"),
+        render_owner_id: present("RENDER_OWNER_ID"),
+        erp_repository_url: present("ERP_REPOSITORY_URL"),
+        erp_branch: present("ERP_BRANCH"),
+        ready: false,
+    };
+    let ready = status.supabase_access_token && status.supabase_organization_slug
+        && status.render_api_key && status.render_owner_id
+        && status.erp_repository_url && status.erp_branch;
+    Json(ProvisioningReadiness { ready, ..status })
+}
+
 async fn health() -> &'static str { "ok" }
 
 async fn readiness(State(state): State<AppState>) -> Result<&'static str, (StatusCode, Json<ApiError>)> {
@@ -115,6 +143,9 @@ async fn create_tenant(
             "SELECT id,business_name,slug,plan_code,lifecycle_state,deployment_ref,database_ref,created_at::text,updated_at::text FROM control.tenants WHERE request_key=$1"
         ).bind(request_key).fetch_one(&mut *tx).await
             .map_err(|_| error(StatusCode::INTERNAL_SERVER_ERROR, "idempotency lookup failed"))?;
+        if row.business_name != name || row.slug != slug || row.plan_code != input.plan_code.trim() {
+            return Err(error(StatusCode::CONFLICT, "request key was already used for different tenant details"));
+        }
         (row, false)
     };
     tx.commit().await.map_err(|_| error(StatusCode::INTERNAL_SERVER_ERROR, "database error"))?;
@@ -192,6 +223,7 @@ async fn serve(db: PgPool, operator_key: String) -> anyhow::Result<()> {
         .route("/tenants", post(create_tenant).get(list_tenants))
         .route("/tenants/:id", get(get_tenant))
         .route("/tenants/:id/transition", post(transition_tenant))
+        .route("/provisioning/readiness", get(provisioning_readiness))
         .with_state(state.clone())
         .layer(middleware::from_fn_with_state(operator_key, operator_only));
     let app = Router::new()
@@ -228,7 +260,7 @@ mod tests {
     #[test]
     fn lifecycle_transitions_only_follow_the_defined_state_machine() {
         assert!(transition_allowed("requested", "provisioning"));
-        assert!(transition_allowed("provisioning", "active"));
+        assert!(!transition_allowed("provisioning", "active"));
         assert!(transition_allowed("active", "suspended"));
         assert!(transition_allowed("suspended", "active"));
         assert!(transition_allowed("failed", "provisioning"));
