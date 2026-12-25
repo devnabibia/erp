@@ -80,6 +80,9 @@ if any(row.get("name") == "Tenant Two Secret Customer" for row in visible_custom
 visible_suppliers = request("/suppliers", token=token)
 if any(row.get("name") == "Tenant Two Secret Supplier" for row in visible_suppliers):
     raise SystemExit("tenant-two supplier leaked into tenant-one supplier listing")
+visible_accounts = request("/accounts", token=token)
+if any(row.get("name") == "Tenant Two Secret Cash Account" for row in visible_accounts):
+    raise SystemExit("tenant-two ledger account leaked into tenant-one account listing")
 
 for path in ("/products", "/branches", "/inventory"):
     result = request(path, token=token)
