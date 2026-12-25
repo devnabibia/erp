@@ -925,6 +925,28 @@ async function usersV(){
   V().innerHTML=`<div class="card"><table><tr><th>User</th><th>Role</th><th>Status</th><th>Sells at</th><th></th></tr>${us.map(u=>`<tr><td>${esc(u.username)}</td><td>${esc(u.role)}</td><td>${u.active?'active':'disabled'}</td><td>${['cashier','salesperson'].includes(u.role)?`<select data-branch="${u.id}"><option value="">Any branch</option>${shops.map(b=>`<option value="${b.id}" ${b.id===u.branch_id?'selected':''}>${esc(b.name)}</option>`).join('')}</select>`:'Any branch'}</td><td>${u.username===user?'<span class="mut">you</span>':`<button class="sm" data-uid="${u.id}" data-on="${u.active?1:0}">${u.active?'Deactivate':'Activate'}</button>`}</td></tr>`).join('')}</table></div>
   <div class="cols"><form class="card" id="uf"><h3>New user</h3><label>Username<input id="u1" required></label><label>Password (10+)<input id="u2" type="password" minlength="10" required></label><label>Role<select id="u3"><option value="business_owner">Business Owner</option><option value="administrator">Administrator</option><option value="manager">Manager</option><option value="accountant">Accountant</option><option value="salesperson">Salesperson</option><option value="storekeeper">Storekeeper</option><option value="viewer">Viewer</option></select></label><button class="pri">Create user</button></form>
   <form class="card" id="rf2"><h3>Reset password</h3><label>User<select id="r1">${us.filter(u=>u.username!==user).map(u=>`<option value="${u.id}">${esc(u.username)}</option>`).join('')}</select></label><label>New password (10+)<input id="r2" type="password" minlength="10" required></label><button class="pri">Reset password</button></form></div>`;
+  const assignmentCard=document.createElement('div');
+  assignmentCard.className='card';
+  assignmentCard.innerHTML='<h3>Branch access</h3><p class="mut">Select one or more branches for each operational user. Their access is restricted to these branches.</p>';
+  for(const u of us){
+    if(['business_owner','administrator','admin'].includes(u.role))continue;
+    let assigned=[];
+    try{assigned=(await api('/users/'+u.id+'/branches')).branch_ids||[]}catch{if(u.branch_id)assigned=[u.branch_id]}
+    const label=document.createElement('label');
+    label.textContent=u.username+' · '+u.role;
+    const select=document.createElement('select');
+    select.multiple=true;select.size=3;select.dataset.branches=u.id;
+    for(const branch of shops.filter(b=>b.active)){
+      const option=document.createElement('option');option.value=branch.id;option.textContent=branch.name;
+      option.selected=assigned.includes(branch.id);select.append(option);
+    }
+    select.addEventListener('change',async()=>{
+      try{await api('/users/'+u.id+'/branches',{method:'POST',body:{branch_ids:[...select.selectedOptions].map(o=>+o.value)}});toast('Branch assignments saved')}
+      catch(x){toast(x.message,1);usersV()}
+    });
+    label.append(select);assignmentCard.append(label);
+  }
+  V().append(assignmentCard);
   $('#uf').onsubmit=async e=>{e.preventDefault();try{await api('/users',{method:'POST',body:{username:$('#u1').value,password:$('#u2').value,role:$('#u3').value}});toast('User created');usersV()}catch(x){toast(x.message,1)}};
   $('#rf2').onsubmit=async e=>{e.preventDefault();try{await api('/users/'+$('#r1').value+'/password',{method:'POST',body:{password:$('#r2').value}});toast('Password reset');$('#r2').value=''}catch(x){toast(x.message,1)}};
   document.querySelectorAll('[data-branch]').forEach(s=>s.onchange=async()=>{try{await api('/users/'+s.dataset.branch+'/branch',{method:'POST',body:{branch_id:s.value?+s.value:null}});toast('Branch saved')}catch(x){toast(x.message,1);usersV()}});
