@@ -62,7 +62,8 @@ pub async fn stock_levels(State(db): State<Db>, Extension(me): Extension<AuthUse
     let rows = sqlx::query_as::<_, StockRow>(&format!(
         "{STOCK_SELECT}
          AND ($1 IN ('business_owner','administrator','admin')
-              OR EXISTS (SELECT 1 FROM user_branch_memberships m WHERE m.user_id=$2 AND m.branch_id=m.branch_id AND m.branch_id IS NOT NULL))
+              OR EXISTS (SELECT 1 FROM user_branch_memberships mb WHERE mb.user_id=$2 AND mb.branch_id=m.branch_id)
+              OR EXISTS (SELECT 1 FROM users u WHERE u.id=$2 AND u.branch_id=m.branch_id))
          WHERE p.active GROUP BY p.id ORDER BY p.name"
     ))
     .bind(me.role.as_str()).bind(me.id)
