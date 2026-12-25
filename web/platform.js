@@ -48,5 +48,5 @@ async function changeStatus(id,status,button){
   catch(error){messageDash.textContent=error.message;}finally{button.disabled=false;}
 }
 document.getElementById('refresh').addEventListener('click',loadBusinesses);
-logout.addEventListener('click',()=>{token='';sessionStorage.removeItem('platform_token');showLogin();});
+logout.addEventListener('click',async()=>{try{await api('/platform/logout',{method:'POST'});}catch(error){}token='';sessionStorage.removeItem('platform_token');showLogin();});
 if(token)showDashboard();
