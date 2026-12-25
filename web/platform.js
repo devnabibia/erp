@@ -12,7 +12,7 @@ async function api(path,options={}) {
   if(!response.ok) throw new Error(body.error||('Request failed ('+response.status+')'));
   return body;
 }
-function showDashboard(){loginPanel.classList.add('hidden');dashboard.classList.remove('hidden');logout.classList.remove('hidden');loadBusinesses();}
+function showDashboard(){loginPanel.classList.add('hidden');dashboard.classList.remove('hidden');logout.classList.remove('hidden');loadBusinesses();loadAudit();}
 function showLogin(){dashboard.classList.add('hidden');loginPanel.classList.remove('hidden');logout.classList.add('hidden');}
 document.getElementById('loginForm').addEventListener('submit',async event=>{
   event.preventDefault();message.textContent='';
@@ -44,9 +44,24 @@ async function loadBusinesses(){
 async function changeStatus(id,status,button){
   if(!confirm('Change business '+id+' status to '+status+'?'))return;
   button.disabled=true;messageDash.textContent='';
-  try{await api('/platform/businesses/'+id+'/status',{method:'PATCH',body:JSON.stringify({status})});await loadBusinesses();}
+  try{await api('/platform/businesses/'+id+'/status',{method:'PATCH',body:JSON.stringify({status})});await loadBusinesses();await loadAudit();}
   catch(error){messageDash.textContent=error.message;}finally{button.disabled=false;}
 }
-document.getElementById('refresh').addEventListener('click',loadBusinesses);
+async function loadAudit(){
+  const body=document.getElementById('auditRows');const status=document.getElementById('auditMessage');body.replaceChildren();status.textContent='Loading…';
+  try{
+    const rows=await api('/platform/audit');
+    for(const event of rows){
+      const tr=document.createElement('tr');
+      for(const value of [event.created_at,event.admin_username,event.action,event.target_type+(event.target_id==null?'':' #'+event.target_id),JSON.stringify(event.details)]){
+        const td=document.createElement('td');td.textContent=value;tr.append(td);
+      }
+      body.append(tr);
+    }
+    status.textContent=rows.length+' event(s)';
+  }catch(error){status.textContent=error.message;if(error.message.includes('session')){token='';sessionStorage.removeItem('platform_token');showLogin();}}
+}
+document.getElementById('refresh').addEventListener('click',()=>{loadBusinesses();loadAudit();});
+document.getElementById('refreshAudit').addEventListener('click',loadAudit);
 logout.addEventListener('click',async()=>{try{await api('/platform/logout',{method:'POST'});}catch(error){}token='';sessionStorage.removeItem('platform_token');showLogin();});
 if(token)showDashboard();
