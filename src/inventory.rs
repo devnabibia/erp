@@ -13,12 +13,12 @@ use sqlx::FromRow;
 /// Weighted average cost: blend incoming units into `products.cost_cents`.
 /// Call before inserting their stock movement. Locks the product row.
 pub async fn blend_cost(conn: &mut sqlx::PgConnection, product_id: i64, qty: i64, unit_cost: i64) -> Result<()> {
-    let cost: i64 = sqlx::query_scalar("SELECT cost_cents FROM products WHERE id=$1 FOR UPDATE")
+    let (cost, business_id): (i64, i64) = sqlx::query_as("SELECT cost_cents,business_id FROM products WHERE id=$1 FOR UPDATE")
         .bind(product_id).fetch_one(&mut *conn).await?;
-    let on_hand: i64 = sqlx::query_scalar("SELECT COALESCE(SUM(qty),0)::BIGINT FROM stock_balances WHERE product_id=$1")
-        .bind(product_id).fetch_one(&mut *conn).await?;
-    sqlx::query("UPDATE products SET cost_cents=$1 WHERE id=$2")
-        .bind(average_cost(on_hand, cost, qty, unit_cost)).bind(product_id)
+    let on_hand: i64 = sqlx::query_scalar("SELECT COALESCE(SUM(qty),0)::BIGINT FROM stock_balances WHERE product_id=$1 AND business_id=$2")
+        .bind(product_id).bind(business_id).fetch_one(&mut *conn).await?;
+    sqlx::query("UPDATE products SET cost_cents=$1 WHERE id=$2 AND business_id=$3")
+        .bind(average_cost(on_hand, cost, qty, unit_cost)).bind(product_id).bind(business_id)
         .execute(&mut *conn).await?;
     Ok(())
 }
@@ -56,17 +56,17 @@ pub struct StockRow {
 
 const STOCK_SELECT: &str = "SELECT p.id, p.sku, p.name, p.reorder_level, \
     COALESCE(SUM(m.qty),0)::BIGINT AS on_hand \
-    FROM products p LEFT JOIN stock_balances m ON m.product_id = p.id";
+    FROM products p LEFT JOIN stock_balances m ON m.product_id = p.id AND m.business_id=$3";
 
 pub async fn stock_levels(State(db): State<Db>, Extension(me): Extension<AuthUser>) -> Result<Json<Vec<StockRow>>> {
     let rows = sqlx::query_as::<_, StockRow>(&format!(
         "{STOCK_SELECT}
          AND ($1 IN ('business_owner','administrator','admin')
               OR EXISTS (SELECT 1 FROM user_branch_memberships mb WHERE mb.user_id=$2 AND mb.branch_id=m.branch_id)
-              OR EXISTS (SELECT 1 FROM users u WHERE u.id=$2 AND u.branch_id=m.branch_id))
-         WHERE p.active GROUP BY p.id ORDER BY p.name"
+              OR EXISTS (SELECT 1 FROM users u WHERE u.id=$2 AND u.branch_id=m.branch_id AND u.business_id=$3))
+         WHERE p.active AND p.business_id=$3 GROUP BY p.id ORDER BY p.name"
     ))
-    .bind(me.role.as_str()).bind(me.id)
+    .bind(me.role.as_str()).bind(me.id).bind(me.business_id)
     .fetch_all(&db)
     .await?;
     Ok(Json(rows))
@@ -80,20 +80,21 @@ pub struct LowStockQuery {
 pub async fn low_stock(State(db): State<Db>, Extension(me): Extension<AuthUser>, Query(q): Query<LowStockQuery>) -> Result<Json<Vec<StockRow>>> {
     if let Some(id) = q.branch_id {
         crate::auth::ensure_branch_access(&mut *db.acquire().await?, &me, id).await?;
-        let active: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM branches WHERE id=$1 AND active)")
-            .bind(id).fetch_one(&db).await?;
+        let active: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM branches WHERE id=$1 AND active AND business_id=$2)")
+            .bind(id).bind(me.business_id).fetch_one(&db).await?;
         if !active { return Err(AppError::BadRequest("branch does not exist or is inactive".into())); }
     }
     let rows = sqlx::query_as::<_, StockRow>(
         "SELECT p.id,p.sku,p.name,p.reorder_level,COALESCE(SUM(m.qty),0)::BIGINT AS on_hand
          FROM products p LEFT JOIN stock_balances m ON m.product_id=p.id
            AND ($1::BIGINT IS NULL OR m.branch_id=$1)
+           AND m.business_id=$4
            AND ($2 IN ('business_owner','administrator','admin')
-                OR EXISTS (SELECT 1 FROM user_branch_memberships mb WHERE mb.user_id=$3 AND mb.branch_id=m.branch_id)
-                OR EXISTS (SELECT 1 FROM users u WHERE u.id=$3 AND u.branch_id=m.branch_id))
-         WHERE p.active GROUP BY p.id
+                OR EXISTS (SELECT 1 FROM user_branch_memberships mb WHERE mb.user_id=$3 AND mb.branch_id=m.branch_id AND mb.business_id=$4)
+                OR EXISTS (SELECT 1 FROM users u WHERE u.id=$3 AND u.branch_id=m.branch_id AND u.business_id=$4))
+         WHERE p.active AND p.business_id=$4 GROUP BY p.id
          HAVING COALESCE(SUM(m.qty),0) <= p.reorder_level ORDER BY on_hand"
-    ).bind(q.branch_id).bind(me.role.as_str()).bind(me.id).fetch_all(&db).await?;
+    ) .bind(q.branch_id).bind(me.role.as_str()).bind(me.id).bind(me.business_id).fetch_all(&db).await?;
     Ok(Json(rows))
 }
 
@@ -118,18 +119,19 @@ pub async fn adjust(
     let mut tx = db.begin().await?;
     crate::idempotency::once(&mut tx, me.id, &idem).await?;
     let branch_id = a.branch_id.unwrap_or(1);
-    let branch_active: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM branches WHERE id=$1 AND active)")
-        .bind(branch_id).fetch_one(&mut *tx).await?;
+    let branch_active: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM branches WHERE id=$1 AND active AND business_id=$2)")
+        .bind(branch_id).bind(me.business_id).fetch_one(&mut *tx).await?;
     if !branch_active { return Err(AppError::BadRequest("branch does not exist or is inactive".into())); }
     crate::auth::ensure_branch_access(&mut *tx, &me, branch_id).await?;
     // Lock the product row so concurrent stock changes for it are serialised.
-    let cost: i64 = sqlx::query_scalar("SELECT cost_cents FROM products WHERE id=$1 FOR UPDATE")
-        .bind(a.product_id).fetch_one(&mut *tx).await?;
+    let cost: i64 = sqlx::query_scalar("SELECT cost_cents FROM products WHERE id=$1 AND business_id=$2 FOR UPDATE")
+        .bind(a.product_id).bind(me.business_id).fetch_one(&mut *tx).await?;
     let on_hand: i64 = sqlx::query_scalar(
-        "SELECT COALESCE((SELECT qty FROM stock_balances WHERE product_id=$1 AND branch_id=$2),0)",
+        "SELECT COALESCE((SELECT qty FROM stock_balances WHERE product_id=$1 AND branch_id=$2 AND business_id=$3),0)",
     )
     .bind(a.product_id)
     .bind(branch_id)
+    .bind(me.business_id)
     .fetch_one(&mut *tx)
     .await?;
     let adjusted = on_hand.checked_add(a.qty)
@@ -143,8 +145,8 @@ pub async fn adjust(
         .ok_or_else(|| AppError::BadRequest("adjustment quantity exceeds the supported limit".into()))?)
         .ok_or_else(|| AppError::BadRequest("adjustment value exceeds the supported limit".into()))?;
     let movement_id: i64 = sqlx::query_scalar(
-        "INSERT INTO stock_movements (product_id, branch_id, qty, kind, note) VALUES ($1,$2,$3,'adjustment',$4) RETURNING id"
-    ).bind(a.product_id).bind(branch_id).bind(a.qty).bind(&a.note).fetch_one(&mut *tx).await?;
+        "INSERT INTO stock_movements (product_id, branch_id, qty, kind, note, business_id) VALUES ($1,$2,$3,'adjustment',$4,$5) RETURNING id"
+    ) .bind(a.product_id).bind(branch_id).bind(a.qty).bind(&a.note).bind(me.business_id).fetch_one(&mut *tx).await?;
     if amount > 0 {
         let (debit, credit) = if a.qty < 0 { ("6100", "1200") } else { ("1200", "4100") };
         crate::accounting::post_system_journal(
@@ -169,9 +171,9 @@ pub async fn adjust(
     tx.commit().await?;
     let row = sqlx::query_as::<_, StockRow>(
         "SELECT p.id,p.sku,p.name,p.reorder_level,COALESCE(SUM(m.qty),0)::BIGINT AS on_hand
-         FROM products p LEFT JOIN stock_balances m ON m.product_id=p.id AND m.branch_id=$2
-         WHERE p.id=$1 GROUP BY p.id"
-    ).bind(a.product_id).bind(branch_id).fetch_one(&db).await?;
+         FROM products p LEFT JOIN stock_balances m ON m.product_id=p.id AND m.branch_id=$2 AND m.business_id=$3
+         WHERE p.id=$1 AND p.business_id=$3 GROUP BY p.id"
+    ).bind(a.product_id).bind(branch_id).bind(me.business_id).fetch_one(&db).await?;
     Ok(Json(row))
 }
 
@@ -195,9 +197,9 @@ pub async fn movements(State(db): State<Db>, Extension(me): Extension<AuthUser>)
     let rows = sqlx::query_as::<_, MovementRow>(
         "SELECT m.id, m.product_id, p.sku, p.name, b.name AS branch, m.qty, m.kind, m.ref_id, m.note, m.created_at \
          FROM stock_movements m JOIN products p ON p.id = m.product_id JOIN branches b ON b.id=m.branch_id
-         WHERE $1 IN ('business_owner','administrator','admin')
-            OR EXISTS (SELECT 1 FROM user_branch_memberships mb WHERE mb.user_id=$2 AND mb.branch_id=m.branch_id)
-            OR EXISTS (SELECT 1 FROM users u WHERE u.id=$2 AND u.branch_id=m.branch_id)
+         WHERE m.business_id=$3 AND p.business_id=$3 AND b.business_id=$3 AND ($1 IN ('business_owner','administrator','admin')
+            OR EXISTS (SELECT 1 FROM user_branch_memberships mb WHERE mb.user_id=$2 AND mb.branch_id=m.branch_id AND mb.business_id=$3)
+            OR EXISTS (SELECT 1 FROM users u WHERE u.id=$2 AND u.branch_id=m.branch_id AND u.business_id=$3))
          ORDER BY m.id DESC LIMIT 100",
     )
     .bind(me.role.as_str()).bind(me.id)
