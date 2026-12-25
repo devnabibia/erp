@@ -96,7 +96,7 @@ pub async fn create(
     .await?;
     crate::auth::ensure_branch_access(&mut *tx, &user, branch_id).await?;
     // Cash refunds come out of the refunding user's open till.
-    let session_id = crate::till::open_session_id_shared(&mut tx, user.id).await?;
+    let session_id = crate::till::open_session_id_for_branch_shared(&mut tx, user.id, branch_id).await?;
     if session_id.is_none() && method == "cash" && crate::till::required() {
         return Err(AppError::Conflict(
             "open your till before giving a cash refund".into(),
