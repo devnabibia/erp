@@ -31,7 +31,7 @@ BEGIN
     'business_expenses','invoices','invoice_payments',
     'supplier_bills','supplier_bill_payments',
     'gl_accounts','journal_entries','journal_lines',
-    'audit_log','idempotency_keys'
+    'audit_log','idempotency_keys','user_branch_memberships'
   ] LOOP
     EXECUTE format('ALTER TABLE %I ADD COLUMN IF NOT EXISTS business_id BIGINT', t);
     EXECUTE format('UPDATE %I SET business_id = 1 WHERE business_id IS NULL', t);
