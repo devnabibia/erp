@@ -171,7 +171,7 @@ pub async fn ensure_branch_access(
     )
     .bind(branch_id)
     .bind(user.business_id)
-    .fetch_one(conn)
+    .fetch_one(&mut *conn)
     .await?;
     if !belongs_to_tenant {
         return Err(AppError::Forbidden);
@@ -192,7 +192,7 @@ pub async fn ensure_branch_access(
      .bind(user.id)
     .bind(branch_id)
     .bind(user.business_id)
-    .fetch_one(conn)
+    .fetch_one(&mut *conn)
     .await?;
     if allowed { Ok(()) } else { Err(AppError::Forbidden) }
 }
