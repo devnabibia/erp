@@ -8,6 +8,8 @@ GRANT SELECT, INSERT, UPDATE, DELETE
   ON platform.sessions TO platform_app;
 GRANT SELECT, INSERT
   ON platform.audit_events TO platform_app;
+GRANT SELECT, INSERT, UPDATE, DELETE
+  ON platform.login_failures TO platform_app;
 GRANT USAGE, SELECT
   ON ALL SEQUENCES IN SCHEMA platform TO platform_app;
 GRANT SELECT ON erp.businesses TO platform_app;
