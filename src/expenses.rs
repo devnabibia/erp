@@ -77,7 +77,7 @@ pub async fn create(State(db): State<Db>, Extension(u): Extension<AuthUser>, ide
     Ok(Json(e))
 }
 
-pub async fn list(State(db): State<Db>, Query(q): Query<ExpenseQuery>) -> Result<Json<Vec<Expense>>> {
+pub async fn list(State(db): State<Db>, Extension(me): Extension<AuthUser>, Query(q): Query<ExpenseQuery>) -> Result<Json<Vec<Expense>>> {
     let from=clean(q.from,10); let to=clean(q.to,10);
     for d in [&from,&to].into_iter().flatten() {
         if !date_ok(d) { return Err(AppError::BadRequest("dates must be real calendar dates like 2026-12-31".into())); }
@@ -89,15 +89,15 @@ pub async fn list(State(db): State<Db>, Query(q): Query<ExpenseQuery>) -> Result
     };
     let category=clean(q.category,80);
     let limit=q.limit.unwrap_or(200).clamp(1,500);
-    let rows=sqlx::query_as::<_,Expense>(&format!("SELECT {COLS} FROM business_expenses e JOIN users u ON u.id=e.user_id         WHERE ($1::text IS NULL OR e.created_at >= $1) AND ($2::text IS NULL OR e.created_at < $2)         AND ($3::text IS NULL OR e.category=$3) ORDER BY e.id DESC LIMIT $4"))
-        .bind(from).bind(after).bind(category).bind(limit).fetch_all(&db).await?;
+    let rows=sqlx::query_as::<_,Expense>(&format!("SELECT {COLS} FROM business_expenses e JOIN users u ON u.id=e.user_id         WHERE ($1::text IS NULL OR e.created_at >= $1) AND ($2::text IS NULL OR e.created_at < $2)         AND ($3::text IS NULL OR e.category=$3) AND e.business_id=$5 ORDER BY e.id DESC LIMIT $4"))
+         .bind(from).bind(after).bind(category).bind(limit).bind(me.business_id).fetch_all(&db).await?;
     Ok(Json(rows))
 }
 
 /// Compact expense totals for the manager dashboard.
-pub async fn summary(State(db): State<Db>) -> Result<Json<serde_json::Value>> {
+pub async fn summary(State(db): State<Db>, Extension(me): Extension<AuthUser>) -> Result<Json<serde_json::Value>> {
     let (today,total,count):(i64,i64,i64)=sqlx::query_as(
-        "SELECT COALESCE(SUM(amount_cents) FILTER (WHERE LEFT(created_at,10)=to_char(now() AT TIME ZONE 'UTC','YYYY-MM-DD')),0)::BIGINT,          COALESCE(SUM(amount_cents),0)::BIGINT, COUNT(*)::BIGINT FROM business_expenses")
-        .fetch_one(&db).await?;
+        "SELECT COALESCE(SUM(amount_cents) FILTER (WHERE LEFT(created_at,10)=to_char(now() AT TIME ZONE 'UTC','YYYY-MM-DD')),0)::BIGINT,          COALESCE(SUM(amount_cents),0)::BIGINT, COUNT(*)::BIGINT FROM business_expenses WHERE business_id=$1")
+        .bind(me.business_id).fetch_one(&db).await?;
     Ok(Json(serde_json::json!({"expenses_today_cents":today,"expenses_total_cents":total,"expense_count":count})))
 }
