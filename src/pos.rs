@@ -64,15 +64,15 @@ fn max_cashier_discount() -> i64 {
         .unwrap_or(100)
 }
 
-async fn load(db: &Db, id: i64) -> Result<Receipt> {
-    let sale = sqlx::query_as::<_, Sale>(&format!("SELECT {SALE_COLS} FROM sales WHERE id=$1"))
-        .bind(id)
+async fn load(db: &Db, id: i64, business_id: i64) -> Result<Receipt> {
+    let sale = sqlx::query_as::<_, Sale>(&format!("SELECT {SALE_COLS} FROM sales WHERE id=$1 AND business_id=$2"))
+        .bind(id).bind(business_id)
         .fetch_one(db)
         .await?;
     let lines = sqlx::query_as::<_, SaleLine>(
-        "SELECT product_id, qty, unit_price_cents FROM sale_lines WHERE sale_id=$1",
+        "SELECT product_id, qty, unit_price_cents FROM sale_lines WHERE sale_id=$1 AND business_id=$2",
     )
-    .bind(id)
+    .bind(id).bind(business_id)
     .fetch_all(db)
     .await?;
     Ok(Receipt { sale, lines, replayed: false })
@@ -82,13 +82,13 @@ async fn load(db: &Db, id: i64) -> Result<Receipt> {
 /// checks remain an additional restriction in get_one.
 async fn load_authorized(db: &Db, id: i64, user: &AuthUser) -> Result<Receipt> {
     let mut conn = db.acquire().await?;
-    let branch_id: i64 = sqlx::query_scalar("SELECT branch_id FROM sales WHERE id=$1")
-        .bind(id)
+    let branch_id: i64 = sqlx::query_scalar("SELECT branch_id FROM sales WHERE id=$1 AND business_id=$2")
+        .bind(id).bind(user.business_id)
         .fetch_one(&mut *conn)
         .await?;
     crate::auth::ensure_branch_access(&mut conn, user, branch_id).await?;
     drop(conn);
-    load(db, id).await
+    load(db, id, user.business_id).await
 }
 
 pub async fn checkout(
@@ -121,15 +121,15 @@ pub async fn checkout(
         receipt.replayed = true;
         return Ok(Json(receipt));
     }
-    let assigned: Option<i64> = sqlx::query_scalar("SELECT branch_id FROM users WHERE id=$1")
-        .bind(user.id).fetch_one(&mut *tx).await?;
+    let assigned: Option<i64> = sqlx::query_scalar("SELECT branch_id FROM users WHERE id=$1 AND business_id=$2")
+        .bind(user.id).bind(user.business_id).fetch_one(&mut *tx).await?;
     let assigned = assigned.filter(|_| user.role == crate::auth::Role::Cashier);
-    let branch_id = req.branch_id.or(assigned).unwrap_or(1);
+    let branch_id = match req.branch_id.or(assigned) { Some(id) => id, None => sqlx::query_scalar("SELECT MIN(id) FROM branches WHERE active AND business_id=$1").bind(user.business_id).fetch_one(&mut *tx).await?.ok_or_else(|| AppError::BadRequest("no active branch is available".into()))? };
     if assigned.is_some_and(|b| b != branch_id) {
         return Err(AppError::Forbidden);
     }
-    let branch_active: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM branches WHERE id=$1 AND active)")
-        .bind(branch_id).fetch_one(&mut *tx).await?;
+    let branch_active: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM branches WHERE id=$1 AND active AND business_id=$2)")
+        .bind(branch_id).bind(user.business_id).fetch_one(&mut *tx).await?;
     if !branch_active { return Err(AppError::BadRequest("branch does not exist or is inactive".into())); }
     crate::auth::ensure_branch_access(&mut *tx, &user, branch_id).await?;
     // Link the sale to the cashier's open till (shared lock: closing the till waits for us).
@@ -153,18 +153,18 @@ pub async fn checkout(
             return Err(AppError::BadRequest("line qty must be > 0".into()));
         }
         let (name, price, cost): (String, i64, i64) = sqlx::query_as(
-            "SELECT name, price_cents, cost_cents FROM products WHERE id=$1 AND active FOR UPDATE",
+            "SELECT name, price_cents, cost_cents FROM products WHERE id=$1 AND active AND business_id=$2 FOR UPDATE",
         )
-        .bind(l.product_id)
+        .bind(l.product_id).bind(user.business_id)
         .fetch_optional(&mut *tx)
         .await?
         .ok_or_else(|| AppError::BadRequest(format!("unknown product {}", l.product_id)))?;
         // Counts earlier lines of this cart too, since their movements are already inserted.
         let on_hand: i64 = sqlx::query_scalar(
-            "SELECT COALESCE((SELECT qty FROM stock_balances WHERE product_id=$1 AND branch_id=$2),0)",
+            "SELECT COALESCE((SELECT qty FROM stock_balances WHERE product_id=$1 AND branch_id=$2 AND business_id=$3),0)",
         )
         .bind(l.product_id)
-        .bind(branch_id)
+        .bind(branch_id).bind(user.business_id)
         .fetch_one(&mut *tx)
         .await?;
         if on_hand < l.qty {
@@ -252,7 +252,7 @@ pub async fn checkout(
     }
     crate::idempotency::remember(&mut tx, user.id, &idem, sale_id).await?;
     tx.commit().await?; // dropping tx on any early return rolls everything back
-    Ok(Json(load(&db, sale_id).await?))
+    Ok(Json(load(&db, sale_id, user.business_id).await?))
 }
 
 pub async fn list(
@@ -264,14 +264,15 @@ pub async fn list(
         return list_mine(State(db), Extension(user)).await;
     }
     let rows = sqlx::query_as::<_, Sale>(&format!(
-        "SELECT {SALE_COLS} FROM sales s WHERE
+        "SELECT {SALE_COLS} FROM sales s WHERE s.business_id=$3 AND
          ($1 IN ('business_owner','administrator','admin')
-          OR EXISTS (SELECT 1 FROM user_branch_memberships mb WHERE mb.user_id=$2 AND mb.branch_id=s.branch_id)
-          OR EXISTS (SELECT 1 FROM users u WHERE u.id=$2 AND u.branch_id=s.branch_id))
+          OR EXISTS (SELECT 1 FROM user_branch_memberships mb WHERE mb.user_id=$2 AND mb.branch_id=s.branch_id AND mb.business_id=$3 AND mb.business_id=$3)
+          OR EXISTS (SELECT 1 FROM users u WHERE u.id=$2 AND u.branch_id=s.branch_id AND u.business_id=$3 AND u.business_id=$3))
          ORDER BY s.id DESC LIMIT 100"
     ))
     .bind(user.role.as_str())
     .bind(user.id)
+    .bind(user.business_id)
     .fetch_all(&db)
     .await?;
     Ok(Json(rows))
@@ -283,7 +284,7 @@ pub async fn list_mine(
     Extension(user): Extension<AuthUser>,
 ) -> Result<Json<Vec<Sale>>> {
     let rows = sqlx::query_as::<_, Sale>(&format!(
-        "SELECT {SALE_COLS} FROM sales s WHERE s.user_id=$2 AND
+        "SELECT {SALE_COLS} FROM sales s WHERE s.user_id=$2 AND s.business_id=$3 AND
          ($1 IN ('business_owner','administrator','admin')
           OR EXISTS (SELECT 1 FROM user_branch_memberships mb WHERE mb.user_id=$2 AND mb.branch_id=s.branch_id)
           OR EXISTS (SELECT 1 FROM users u WHERE u.id=$2 AND u.branch_id=s.branch_id))
@@ -291,6 +292,7 @@ pub async fn list_mine(
     ))
     .bind(user.role.as_str())
     .bind(user.id)
+    .bind(user.business_id)
     .fetch_all(&db)
     .await?;
     Ok(Json(rows))
@@ -316,15 +318,16 @@ pub async fn list_by_customer(
     Path(cid): Path<i64>,
 ) -> Result<Json<Vec<Sale>>> {
     let rows = sqlx::query_as::<_, Sale>(&format!(
-        "SELECT {SALE_COLS} FROM sales s WHERE s.customer_id=$1 AND
+        "SELECT {SALE_COLS} FROM sales s WHERE s.customer_id=$1 AND s.business_id=$4 AND
          ($2 IN ('business_owner','administrator','admin')
-          OR EXISTS (SELECT 1 FROM user_branch_memberships mb WHERE mb.user_id=$3 AND mb.branch_id=s.branch_id)
-          OR EXISTS (SELECT 1 FROM users u WHERE u.id=$3 AND u.branch_id=s.branch_id))
+          OR EXISTS (SELECT 1 FROM user_branch_memberships mb WHERE mb.user_id=$3 AND mb.branch_id=s.branch_id AND mb.business_id=$4)
+          OR EXISTS (SELECT 1 FROM users u WHERE u.id=$3 AND u.branch_id=s.branch_id AND u.business_id=$4))
          ORDER BY s.id DESC LIMIT 100"
     ))
     .bind(cid)
     .bind(user.role.as_str())
     .bind(user.id)
+    .bind(user.business_id)
     .fetch_all(&db)
     .await?;
     Ok(Json(rows))
