@@ -94,6 +94,7 @@ pub async fn create(
     .bind(sale_id)
     .fetch_one(&mut *tx)
     .await?;
+    crate::auth::ensure_branch_access(&mut *tx, &user, branch_id).await?;
     // Cash refunds come out of the refunding user's open till.
     let session_id = crate::till::open_session_id_shared(&mut tx, user.id).await?;
     if session_id.is_none() && method == "cash" && crate::till::required() {
@@ -247,13 +248,20 @@ pub async fn create(
 
 pub async fn list_for_sale(
     State(db): State<Db>,
+    Extension(user): Extension<AuthUser>,
     Path(sale_id): Path<i64>,
 ) -> Result<Json<Vec<Ret>>> {
+    let mut conn = db.acquire().await?;
+    let branch_id: i64 = sqlx::query_scalar("SELECT branch_id FROM sales WHERE id=$1")
+        .bind(sale_id)
+        .fetch_one(&mut *conn)
+        .await?;
+    crate::auth::ensure_branch_access(&mut conn, &user, branch_id).await?;
     let rows = sqlx::query_as::<_, Ret>(&format!(
         "SELECT {RET_COLS} FROM sale_returns WHERE sale_id=$1 ORDER BY id"
     ))
     .bind(sale_id)
-    .fetch_all(&db)
+    .fetch_all(&mut *conn)
     .await?;
     Ok(Json(rows))
 }
