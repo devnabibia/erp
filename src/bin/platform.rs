@@ -226,6 +226,30 @@ async fn businesses(State(state): State<AppState>) -> Result<Json<Vec<Business>>
         Business{id,name,status,created_at}).collect()))
 }
 
+#[derive(Serialize)]
+struct AuditEvent {
+    id: i64,
+    admin_username: String,
+    action: String,
+    target_type: String,
+    target_id: Option<i64>,
+    details: Value,
+    created_at: String,
+}
+
+async fn audit_events(State(state): State<AppState>) -> Result<Json<Vec<AuditEvent>>, Response> {
+    let rows = sqlx::query_as::<_, (i64,String,String,String,Option<i64>,Value,String)>(
+        "SELECT e.id,a.username,e.action,e.target_type,e.target_id,e.details,
+                to_char(e.created_at AT TIME ZONE 'UTC','YYYY-MM-DD HH24:MI:SS')
+         FROM platform.audit_events e
+         JOIN platform.admins a ON a.id=e.admin_id
+         ORDER BY e.created_at DESC,e.id DESC LIMIT 100"
+    ).fetch_all(&state.db).await
+        .map_err(|_| error(StatusCode::INTERNAL_SERVER_ERROR, "could not load platform audit history"))?;
+    Ok(Json(rows.into_iter().map(|(id,admin_username,action,target_type,target_id,details,created_at)|
+        AuditEvent{id,admin_username,action,target_type,target_id,details,created_at}).collect()))
+}
+
 async fn change_business_status(
     State(state): State<AppState>,
     Extension(admin): Extension<Admin>,
@@ -269,6 +293,7 @@ async fn main() -> anyhow::Result<()> {
         .route("/platform/me", get(me))
         .route("/platform/logout", post(logout))
         .route("/platform/businesses", get(businesses))
+        .route("/platform/audit", get(audit_events))
         .route("/platform/businesses/:id/status", patch(change_business_status))
         .route_layer(from_fn_with_state(state.clone(), require_admin));
     let app = Router::new()
