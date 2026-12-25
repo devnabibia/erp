@@ -532,7 +532,7 @@ async fn assign_branches(
     sqlx::query("UPDATE users SET branch_id=$1 WHERE id=$2")
         .bind(primary).bind(user_id).execute(&mut *tx).await?;
     audit::log(&mut tx, Some(me), "user.branches", "user", Some(user_id),
-        serde_json::json!({"branch_ids": branch_ids, "legacy_primary_branch_id": primary})).await?;
+        serde_json::json!({"branch_ids": branch_ids.clone(), "legacy_primary_branch_id": primary})).await?;
     tx.commit().await?;
     Ok(serde_json::json!({"id": user_id, "branch_ids": branch_ids, "branch_id": primary}))
 }
