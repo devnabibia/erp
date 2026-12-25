@@ -22,7 +22,7 @@ use std::{net::SocketAddr, sync::OnceLock};
 struct AppState { db: PgPool }
 
 #[derive(Clone, sqlx::FromRow)]
-struct Admin { id: i64, username: String }
+struct Admin { id: i64, username: String, token_hash: String }
 
 #[derive(Deserialize)]
 struct Login { username: String, password: String }
@@ -188,7 +188,7 @@ async fn require_admin(
         .and_then(|v| v.strip_prefix("Bearer "))
         .ok_or_else(|| error(StatusCode::UNAUTHORIZED, "authentication required"))?;
     let admin: Option<Admin> = sqlx::query_as(
-        "SELECT a.id,a.username FROM platform.sessions s
+        "SELECT a.id,a.username,s.token_hash FROM platform.sessions s
          JOIN platform.admins a ON a.id=s.admin_id
          WHERE s.token_hash=$1 AND s.expires_at>now()
            AND s.last_seen>now()-interval '12 hours' AND a.active=TRUE"
@@ -196,7 +196,7 @@ async fn require_admin(
         .map_err(|_| error(StatusCode::INTERNAL_SERVER_ERROR, "authentication unavailable"))?;
     let admin = admin.ok_or_else(|| error(StatusCode::UNAUTHORIZED, "session expired"))?;
     sqlx::query("UPDATE platform.sessions SET last_seen=now() WHERE token_hash=$1")
-        .bind(token_hash(token)).execute(&state.db).await
+        .bind(&admin.token_hash).execute(&state.db).await
         .map_err(|_| error(StatusCode::INTERNAL_SERVER_ERROR, "session update failed"))?;
     request.extensions_mut().insert(admin);
     Ok(next.run(request).await)
@@ -204,6 +204,16 @@ async fn require_admin(
 
 async fn me(Extension(admin): Extension<Admin>) -> Json<Value> {
     Json(json!({"id":admin.id,"username":admin.username,"role":"super_admin"}))
+}
+
+async fn logout(
+    State(state): State<AppState>,
+    Extension(admin): Extension<Admin>,
+) -> Result<Json<Value>, Response> {
+    sqlx::query("DELETE FROM platform.sessions WHERE token_hash=$1 AND admin_id=$2")
+        .bind(admin.token_hash).bind(admin.id).execute(&state.db).await
+        .map_err(|_| error(StatusCode::INTERNAL_SERVER_ERROR, "could not end platform session"))?;
+    Ok(Json(json!({"ok":true})))
 }
 
 async fn businesses(State(state): State<AppState>) -> Result<Json<Vec<Business>>, Response> {
@@ -257,6 +267,7 @@ async fn main() -> anyhow::Result<()> {
     let state = AppState { db };
     let protected = Router::new()
         .route("/platform/me", get(me))
+        .route("/platform/logout", post(logout))
         .route("/platform/businesses", get(businesses))
         .route("/platform/businesses/:id/status", patch(change_business_status))
         .route_layer(from_fn_with_state(state.clone(), require_admin));
