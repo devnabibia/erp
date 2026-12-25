@@ -81,6 +81,8 @@ jobs:
         run: cargo test --all-targets
       - name: Apply migrations to PostgreSQL 16
         run: cargo run -- migrate
+      - name: Verify database tenant isolation constraints
+        run: psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -f tests/tenant_isolation.sql
       - name: Verify restricted runtime database role
         run: |
           psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -c "CREATE ROLE erp_app LOGIN PASSWORD 'ci-app-password';"
