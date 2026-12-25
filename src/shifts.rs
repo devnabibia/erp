@@ -43,7 +43,7 @@ pub async fn end(State(db): State<Db>, Extension(u): Extension<AuthUser>, Json(b
     crate::masters::check_len("note", b.note.as_deref(), 500)?;
     let note = b.note.map(|v| v.trim().to_string()).filter(|v| !v.is_empty());
     let mut tx = db.begin().await?;
-    let row = sqlx::query_as::<_, Shift>("UPDATE staff_shifts s SET ended_at=to_char(clock_timestamp() AT TIME ZONE 'UTC','YYYY-MM-DD HH24:MI:SS'),end_note=$2          FROM users u WHERE s.user_id=$1 AND s.user_id=u.id AND s.ended_at IS NULL          RETURNING s.id,s.user_id,u.username,s.started_at,s.ended_at,s.start_note,s.end_note,          GREATEST(0,EXTRACT(EPOCH FROM (s.ended_at::timestamp-s.started_at::timestamp))::BIGINT) AS duration_seconds")
+    let row = sqlx::query_as::<_, Shift>("UPDATE staff_shifts s SET ended_at=to_char(clock_timestamp() AT TIME ZONE 'UTC','YYYY-MM-DD HH24:MI:SS'),end_note=$2          FROM users u WHERE s.user_id=$1 AND s.user_id=u.id AND s.ended_at IS NULL          RETURNING s.id,s.user_id,s.branch_id,u.username,s.started_at,s.ended_at,s.start_note,s.end_note,          GREATEST(0,EXTRACT(EPOCH FROM (s.ended_at::timestamp-s.started_at::timestamp))::BIGINT) AS duration_seconds")
         .bind(u.id).bind(&note).fetch_optional(&mut *tx).await?
         .ok_or_else(|| AppError::Conflict("you have no active shift to end".into()))?;
     audit::log(&mut tx, Some(&u), "shift.end", "staff_shift", Some(row.id), json!({"note":note,"duration_seconds":row.duration_seconds})).await?;
@@ -74,6 +74,6 @@ pub async fn detail(State(db): State<Db>, Extension(u): Extension<AuthUser>, Pat
             OR $3 IN ('admin','business_owner','administrator')
         )) OR (s.branch_id IS NULL AND $3 IN ('admin','business_owner','administrator'))
     )")).bind(id).bind(u.id).bind(u.role.as_str()).fetch_optional(&db).await?
-        .ok_or(AppError::NotFound)?;
+        .ok_or_else(|| AppError::NotFound("shift not found or not assigned to your branches".into()))?;
     Ok(Json(row))
 }
