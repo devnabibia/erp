@@ -1,0 +1,27 @@
+name: Provisioner CI
+
+on:
+  pull_request:
+    paths:
+      - "provisioner/**"
+      - ".github/workflows/provisioner-ci.yml"
+  push:
+    branches: [master]
+    paths:
+      - "provisioner/**"
+      - ".github/workflows/provisioner-ci.yml"
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: provisioner
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: "provisioner -> target"
+      - run: cargo test
+      - run: cargo build --release

@@ -1,0 +1,17 @@
+services:
+  - type: web
+    name: nabibia-provisioner
+    runtime: rust
+    plan: free
+    region: singapore
+    branch: feature/customer-provisioning-control-plane
+    rootDir: provisioner
+    buildCommand: cargo build --release
+    startCommand: ./target/release/nabibia-provisioner
+    healthCheckPath: /ready
+    autoDeploy: false
+    envVars:
+      - key: CONTROL_DATABASE_URL
+        sync: false
+      - key: PROVISIONER_OPERATOR_KEY
+        sync: false
