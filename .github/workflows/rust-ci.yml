@@ -86,7 +86,9 @@ jobs:
       - name: Verify restricted runtime database role
         run: |
           psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -c "CREATE ROLE erp_app LOGIN PASSWORD 'ci-app-password';"
+          psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -c "CREATE ROLE platform_app LOGIN PASSWORD 'ci-platform-password';"
           psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -v app=erp_app -v owner=erp -f scripts/db-roles.sql
+          psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -f scripts/platform-db-roles.sql
       - name: Verify platform control plane is isolated from runtime role
         run: |
           if psql "postgres://erp_app:ci-app-password@localhost:5432/erp" -v ON_ERROR_STOP=1 -c "SELECT 1 FROM platform.admins LIMIT 1"; then
@@ -107,5 +109,17 @@ jobs:
       - name: Show server log if smoke test failed
         if: failure()
         run: cat /tmp/erp-ci.log || true
+      - name: Smoke-test the isolated platform control plane
+        run: |
+          PLATFORM_DATABASE_URL=postgres://platform_app:ci-platform-password@localhost:5432/erp PLATFORM_BOOTSTRAP_USERNAME=ci-super-admin PLATFORM_BOOTSTRAP_PASSWORD=ci-platform-password-12345 ./target/debug/platform > /tmp/platform-ci.log 2>&1 &
+          echo $! > /tmp/platform-ci.pid
+          python3 tests/platform_smoke.py
+        env:
+          PLATFORM_BASE_URL: http://127.0.0.1:3001
+          PLATFORM_ADMIN_USERNAME: ci-super-admin
+          PLATFORM_ADMIN_PASSWORD: ci-platform-password-12345
+      - name: Show platform service log if smoke test failed
+        if: failure()
+        run: cat /tmp/platform-ci.log || true
       - name: Build production Docker image
         run: docker build --pull -t nabibia-one:ci .
