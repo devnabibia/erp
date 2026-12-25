@@ -41,9 +41,15 @@ pub async fn log_as(
     entity_id: Option<i64>,
     details: Value,
 ) -> Result<()> {
+    // Tenant audit entries must always be attributed through a real business user.
+    // Unknown usernames from failed-login attempts have no trustworthy tenant;
+    // do not guess business 1 or create an unscoped row.
+    let Some(user_id) = user_id else {
+        return Ok(());
+    };
     // Usernames in failed-login entries are attacker-supplied: cap their length.
     let username = username.map(|u| u.chars().take(100).collect::<String>());
-    sqlx::query("INSERT INTO audit_log (business_id, user_id, username, action, entity, entity_id, details) SELECT COALESCE((SELECT business_id FROM users WHERE id=$1),1), $1,$2,$3,$4,$5,$6::jsonb")
+    sqlx::query("INSERT INTO audit_log (business_id, user_id, username, action, entity, entity_id, details) VALUES (NULL, $1,$2,$3,$4,$5,$6::jsonb)")
         .bind(user_id).bind(username).bind(action).bind(entity).bind(entity_id).bind(details.to_string())
         .execute(conn).await?;
     Ok(())
