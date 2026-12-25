@@ -202,7 +202,7 @@ pub async fn movements(State(db): State<Db>, Extension(me): Extension<AuthUser>)
             OR EXISTS (SELECT 1 FROM users u WHERE u.id=$2 AND u.branch_id=m.branch_id AND u.business_id=$3))
          ORDER BY m.id DESC LIMIT 100",
     )
-    .bind(me.role.as_str()).bind(me.id)
+    .bind(me.role.as_str()).bind(me.id).bind(me.business_id)
     .fetch_all(&db)
     .await?;
     Ok(Json(rows))
