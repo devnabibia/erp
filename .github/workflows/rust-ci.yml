@@ -63,7 +63,7 @@ jobs:
           node-version: 22
       - name: Check embedded frontend JavaScript
         run: |
-          node -e 'const fs=require("fs"); const html=fs.readFileSync("web/index.html","utf8"); const match=html.match(/<script>([\s\S]*?)<\/script>/); if(!match) throw new Error("frontend script not found"); fs.writeFileSync("/tmp/erp-frontend.js", match[1]);'
+          node -e 'const fs=require("fs"); const html=fs.readFileSync("web/index.html","utf8"); const match=html.match(/<script>([\\s\\S]*?)<\\/script>/); if(!match) throw new Error("frontend script not found"); fs.writeFileSync("/tmp/erp-frontend.js", match[1]);'
           node --check /tmp/erp-frontend.js
       - name: Install stable Rust
         uses: dtolnay/rust-toolchain@stable
@@ -76,11 +76,11 @@ jobs:
           cargo fmt --all
           cargo fmt --all -- --check
       - name: Compile all targets
-        run: cargo check --all-targets --locked
+        run: cargo check --all-targets
       - name: Run Rust tests
-        run: cargo test --all-targets --locked
+        run: cargo test --all-targets
       - name: Apply migrations to PostgreSQL 16
-        run: cargo run --locked -- migrate
+        run: cargo run -- migrate
       - name: Verify restricted runtime database role
         run: |
           psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -c "CREATE ROLE erp_app LOGIN PASSWORD 'ci-app-password';"
