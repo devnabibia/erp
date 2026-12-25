@@ -45,7 +45,7 @@ Keep the bootstrap password private. After the first admin is created, changing 
 - `GET /platform/audit` (bearer token; latest 100 append-only platform events)
 - `PATCH /platform/businesses/:id/status` with `{"status":"active"}`, `{"status":"suspended"}`, or `{"status":"closed"}` (bearer token)
 
-Business status changes are recorded in `platform.audit_events`. Suspended or closed businesses are denied new authenticated ERP requests.
+Business status changes are recorded in `platform.audit_events`. Suspended or closed businesses are denied new authenticated ERP requests. Dependent ERP records derive their tenant from an authoritative parent; an explicitly mismatched business ID is rejected by the database.
 
 ## Current limits
 
