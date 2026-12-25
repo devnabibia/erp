@@ -155,9 +155,11 @@ async fn change_business_status(
     if !matches!(change.status.as_str(), "active" | "suspended" | "closed") {
         return Err(error(StatusCode::BAD_REQUEST, "status must be active, suspended or closed"));
     }
+    let mut tx = state.db.begin().await
+        .map_err(|_| error(StatusCode::INTERNAL_SERVER_ERROR, "database unavailable"))?;
     let row: Option<(i64,String,String)> = sqlx::query_as(
         "UPDATE erp.businesses SET status=$2 WHERE id=$1 RETURNING id,name,status"
-    ).bind(id).bind(&change.status).fetch_optional(&state.db).await
+    ).bind(id).bind(&change.status).fetch_optional(&mut *tx).await
         .map_err(|_| error(StatusCode::INTERNAL_SERVER_ERROR, "could not update business"))?;
     let Some((business_id,name,status)) = row else {
         return Err(error(StatusCode::NOT_FOUND, "business not found"));
@@ -169,8 +171,10 @@ async fn change_business_status(
      .bind(format!("business.status.{}", status))
      .bind(business_id)
      .bind(json!({"name":name,"status":status}))
-     .execute(&state.db).await
-     .map_err(|_| error(StatusCode::INTERNAL_SERVER_ERROR, "business updated but audit write failed"))?;
+     .execute(&mut *tx).await
+     .map_err(|_| error(StatusCode::INTERNAL_SERVER_ERROR, "could not record platform audit event"))?;
+    tx.commit().await
+        .map_err(|_| error(StatusCode::INTERNAL_SERVER_ERROR, "could not commit business status change"))?;
     Ok(Json(json!({"id":business_id,"name":name,"status":status})))
 }
 
