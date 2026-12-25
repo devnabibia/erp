@@ -188,38 +188,19 @@ function loginView(){
   <label>Username<input id="lu" autocomplete="username" required></label>
   <label>Password<input id="lp" type="password" autocomplete="current-password" required></label>
   <button class="pri">Sign in</button></form>
+  <p><button type="button" class="sm" id="forgot-open">Forgot password?</button></p>
+  <form id="forgot-form" hidden><label>Email address<input id="forgot-email" type="email" autocomplete="email" required></label><button class="pri">Send reset link</button></form>
   <p><button type="button" class="sm" id="ar">Admin password recovery</button></p>
-  <form id="arf" hidden>
-    <label>Recovery token<input id="art" type="password" autocomplete="off" required></label>
-    <label>New admin password<input id="arp" type="password" minlength="10" autocomplete="new-password" required></label>
-    <button class="pri">Reset admin password</button>
-  </form>
+  <form id="arf" hidden><label>Recovery token<input id="art" type="password" autocomplete="off" required></label><label>New admin password<input id="arp" type="password" minlength="10" autocomplete="new-password" required></label><button class="pri">Reset admin password</button></form>
   <p class="brand-footer">developed by <b>Nabibia Systems</b></p></div></div>`;
+  $('#forgot-open').onclick=()=>{$('#forgot-form').hidden=!$('#forgot-form').hidden};
+  $('#forgot-form').onsubmit=async e=>{e.preventDefault();const b=$('#forgot-form button');b.disabled=true;b.textContent='Sending...';try{const r=await fetch('/password/forgot',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({email:$('#forgot-email').value.trim()})});const j=await r.json().catch(()=>({}));if(!r.ok)throw new Error(j.error||'Could not send reset email');toast(j.message||'If that email belongs to an active account, a reset link has been sent.');$('#forgot-form').reset()}catch(x){toast(x.message,1)}finally{b.disabled=false;b.textContent='Send reset link'}};
   $('#ar').onclick=()=>{$('#arf').hidden=!$('#arf').hidden};
-  $('#arf').onsubmit=async e=>{
-    e.preventDefault();
-    const b=$('#arf button[type=submit]')||$('#arf button');
-    b.disabled=true;b.textContent='Resetting...';
-    try{
-      const r=await fetch('/admin/recovery',{method:'POST',headers:{'content-type':'application/json','x-admin-recovery-token':$('#art').value},body:JSON.stringify({password:$('#arp').value})});
-      const j=await r.json().catch(()=>({}));
-      if(r.status===401)throw new Error('Recovery is not enabled, or the token is wrong or already used');
-      if(!r.ok)throw new Error(j.error||'Recovery failed');
-      $('#arf').reset();$('#arf').hidden=true;
-      toast('Admin password reset. Remove ADMIN_RECOVERY_TOKEN from Render now.');
-    }catch(x){toast(x.message,1)}
-    finally{b.disabled=false;b.textContent='Reset admin password'}
-  };
+  $('#arf').onsubmit=async e=>{e.preventDefault();const b=$('#arf button');b.disabled=true;b.textContent='Resetting...';try{const r=await fetch('/admin/recovery',{method:'POST',headers:{'content-type':'application/json','x-admin-recovery-token':$('#art').value},body:JSON.stringify({password:$('#arp').value})});const j=await r.json().catch(()=>({}));if(r.status===401)throw new Error('Recovery is not enabled, or the token is wrong or already used');if(!r.ok)throw new Error(j.error||'Recovery failed');$('#arf').reset();$('#arf').hidden=true;toast('Admin password reset. Remove ADMIN_RECOVERY_TOKEN from Render now.')}catch(x){toast(x.message,1)}finally{b.disabled=false;b.textContent='Reset admin password'}};
   const resetToken=new URLSearchParams(location.search).get('reset');
-  if(resetToken){$('#lf').hidden=true;$('#forgot-open').hidden=true;$('#forgot-form').hidden=true;const form=document.createElement('form');form.className='card';form.innerHTML='<h3>Choose a new password</h3><label>New password (10+ characters)<input id="reset-password" type="password" minlength="10" required></label><button class="pri">Reset password</button>';$('#lf').insertAdjacentElement('afterend',form);form.onsubmit=async e=>{e.preventDefault();try{const res=await fetch('/password/reset',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({token:resetToken,password:$('#reset-password').value})});const j=await res.json().catch(()=>({}));if(!res.ok)throw new Error(j.error||'Reset link is invalid or expired');history.replaceState({},'',location.pathname);toast('Password updated. Sign in with your new password.');form.remove();$('#lf').hidden=false;$('#forgot-open').hidden=false}catch(x){toast(x.message,1)}};}
+  if(resetToken){$('#lf').hidden=true;$('#forgot-open').hidden=true;$('#forgot-form').hidden=true;$('#ar').hidden=true;$('#arf').hidden=true;const form=document.createElement('form');form.className='card';form.innerHTML='<h3>Choose a new password</h3><label>New password (10+ characters)<input id="reset-password" type="password" minlength="10" required></label><button class="pri">Reset password</button>';$('#lf').insertAdjacentElement('afterend',form);form.onsubmit=async e=>{e.preventDefault();const b=form.querySelector('button');b.disabled=true;b.textContent='Resetting...';try{const res=await fetch('/password/reset',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({token:resetToken,password:$('#reset-password').value})});const j=await res.json().catch(()=>({}));if(!res.ok)throw new Error(j.error||'Reset link is invalid or expired');history.replaceState({},'',location.pathname);toast('Password updated. Sign in with your new password.');form.remove();$('#lf').hidden=false;$('#forgot-open').hidden=false}catch(x){toast(x.message,1)}finally{b.disabled=false;b.textContent='Reset password'}}}
   $('#lu').focus();
-  $('#lf').onsubmit=async e=>{e.preventDefault();const u=$('#lu').value,p=$('#lp').value,b=$('#lf button');
-    b.disabled=true;b.textContent='Signing in...';
-    try{const r=await loginRequest({username:u.trim(),password:p});
-
-      finishLogin(r,u.trim())}
-    catch(x){toast(x.message,1)}
-    finally{b.disabled=false;b.textContent='Sign in'}};
+  $('#lf').onsubmit=async e=>{e.preventDefault();const u=$('#lu').value,p=$('#lp').value,b=$('#lf button');b.disabled=true;b.textContent='Signing in...';try{const r=await loginRequest({username:u.trim(),password:p});finishLogin(r,u.trim())}catch(x){toast(x.message,1)}finally{b.disabled=false;b.textContent='Sign in'}};
 }
 function finishLogin(r,u){
   token=r.token;role=r.role;user=u;
@@ -890,33 +871,14 @@ async function usersV(){
 }
 async function acct(){
   const me=await api('/me');
-  V().innerHTML=`<form class="card" id="cf" style="max-width:380px"><h3>Change password</h3>
+  V().innerHTML=`<div class="cols"><form class="card" id="cf" style="max-width:380px"><h3>Change password</h3>
    <label>Current password<input id="c1" type="password" required></label><label>New password (10+ characters)<input id="c2" type="password" minlength="10" required></label>
-
+   <button class="pri">Change password</button></form>
+   <form class="card" id="email-form" style="max-width:420px"><h3>Password recovery email</h3><p class="mut">Add the email address where password reset links should be sent.</p><label>Email address<input id="account-email" type="email" autocomplete="email" required></label><button class="pri">Save email</button></form></div>`;
+  $('#account-email').value=me.email||'';
   $('#cf').onsubmit=async e=>{e.preventDefault();try{await api('/me/password',{method:'POST',body:{current:$('#c1').value,new:$('#c2').value}});toast('Password changed. Please sign in again.');signOut()}catch(x){toast(x.message,1)}};
-
-
-    box.innerHTML=`<h3>Two-factor authentication</h3><p class="bal">On. Signing in needs a code from your authenticator app.</p>
-     <form id="mdf"><label>Password<input id="md1" type="password" required></label><label>Code (or a recovery code)<input id="md2" required></label><button class="sm">Turn off two-factor</button></form>`;
-
-    return;
-  }
-  appView('pos');
-  $('#ms').onclick=async()=>{try{
-
-    box.innerHTML=`<h3>Set up two-factor</h3><ol><li>In your authenticator app (Google Authenticator, Authy, 1Password, ...) add an account and choose <b>enter a setup key</b>.</li>
-     <li>Account: <b>${esc(user)}</b>. Key: <code id="mk" style="user-select:all;word-break:break-all">${esc(s.secret)}</code></li><li>Type the 6-digit code the app shows:</li></ol>
-     <form id="mef"><label>Code<input id="me1" inputmode="numeric" autocomplete="one-time-code" required></label><button class="pri" style="max-width:280px">Turn on</button></form>
-     <p class="mut">Apps that can open links also accept: <span style="word-break:break-all">${esc(s.otpauth_uri)}</span></p>`;
-    $('#me1').focus();
-    $('#mef').onsubmit=async e=>{e.preventDefault();try{
-
-      box.innerHTML=`<h3>Two-factor is on</h3><p class="short"><b>Save these recovery codes now.</b> Each works once if you lose your phone. They are not shown again.</p>
-       <pre id="rcodes" style="user-select:all">${r.recovery_codes.map(esc).join('\n')}</pre><button class="sm" id="mdone">I have saved them</button>`;
-      $('#mdone').onclick=acct}catch(x){toast(x.message,1)}};
-  }catch(x){toast(x.message,1)}};
+  $('#email-form').onsubmit=async e=>{e.preventDefault();try{await api('/me/email',{method:'POST',body:{email:$('#account-email').value.trim()}});toast('Password recovery email saved')}catch(x){toast(x.message,1)}};
 }
-
 token?appView():loginView();
 
 // POS camera barcode scanner
