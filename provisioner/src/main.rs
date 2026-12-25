@@ -72,6 +72,12 @@ struct Transition { to_state: String, note: String }
 
 async fn health() -> &'static str { "ok" }
 
+async fn readiness(State(state): State<AppState>) -> Result<&'static str, (StatusCode, Json<ApiError>)> {
+    sqlx::query("SELECT 1").execute(&state.db).await
+        .map(|_| "ready")
+        .map_err(|_| error(StatusCode::SERVICE_UNAVAILABLE, "database unavailable"))
+}
+
 async fn create_tenant(
     State(state): State<AppState>,
     Json(input): Json<CreateTenant>,
@@ -186,9 +192,12 @@ async fn serve(db: PgPool, operator_key: String) -> anyhow::Result<()> {
         .route("/tenants", post(create_tenant).get(list_tenants))
         .route("/tenants/:id", get(get_tenant))
         .route("/tenants/:id/transition", post(transition_tenant))
-        .with_state(state)
+        .with_state(state.clone())
         .layer(middleware::from_fn_with_state(operator_key, operator_only));
-    let app = Router::new().route("/health", get(health)).merge(protected);
+    let app = Router::new()
+        .route("/health", get(health))
+        .route("/ready", get(readiness).with_state(state))
+        .merge(protected);
     let address: SocketAddr = env::var("BIND")
         .unwrap_or_else(|_| "0.0.0.0:3001".into()).parse()?;
     let listener = tokio::net::TcpListener::bind(address).await?;
@@ -205,7 +214,9 @@ async fn main() -> anyhow::Result<()> {
     if operator_key.len() < 32 {
         anyhow::bail!("PROVISIONER_OPERATOR_KEY must contain at least 32 characters");
     }
-    let db = PgPoolOptions::new().max_connections(5).connect(&database_url).await?;
+    let db = PgPoolOptions::new().max_connections(5)
+        .acquire_timeout(std::time::Duration::from_secs(5))
+        .connect(&database_url).await?;
     sqlx::migrate!("./migrations").run(&db).await?;
     serve(db, operator_key).await
 }
