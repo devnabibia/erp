@@ -55,7 +55,7 @@ impl Role {
         }
     }
 
-    fn as_str(self) -> &'static str {
+    pub(crate) fn as_str(self) -> &'static str {
         match self {
             Role::Cashier => "cashier",
             Role::Manager => "manager",
