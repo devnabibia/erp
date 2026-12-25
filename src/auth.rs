@@ -24,20 +24,51 @@ use sqlx::FromRow;
 use std::net::SocketAddr;
 use std::sync::OnceLock;
 
-#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Role {
-    Cashier = 1,
-    Manager = 2,
-    Admin = 3,
+    Cashier,
+    Manager,
+    Admin,
+    BusinessOwner,
+    Administrator,
+    Accountant,
+    Salesperson,
+    Storekeeper,
+    Viewer,
 }
 
 impl Role {
     fn parse(s: &str) -> Option<Role> {
         match s {
+            // Legacy values remain readable during the staged migration.
             "cashier" => Some(Role::Cashier),
             "manager" => Some(Role::Manager),
             "admin" => Some(Role::Admin),
+            "business_owner" => Some(Role::BusinessOwner),
+            "administrator" => Some(Role::Administrator),
+            "accountant" => Some(Role::Accountant),
+            "salesperson" => Some(Role::Salesperson),
+            "storekeeper" => Some(Role::Storekeeper),
+            "viewer" => Some(Role::Viewer),
+            // super_admin is intentionally not a business-user role.
             _ => None,
+        }
+    }
+
+    /// Compatibility policy for the existing route groups. Fine-grained
+    /// module permissions are split out in a subsequent routing change.
+    fn allows(self, minimum: Role) -> bool {
+        match minimum {
+            Role::Cashier => true,
+            Role::Manager => matches!(
+                self,
+                Role::BusinessOwner | Role::Administrator | Role::Manager | Role::Admin
+            ),
+            Role::Admin => matches!(
+                self,
+                Role::BusinessOwner | Role::Administrator | Role::Admin
+            ),
+            _ => self == minimum,
         }
     }
 }
@@ -92,7 +123,7 @@ pub async fn require(
             .await;
     }
     let role = Role::parse(&role_s).ok_or(AppError::Unauthorized)?;
-    if role < min {
+    if !role.allows(min) {
         return Err(AppError::Forbidden);
     }
     req.extensions_mut().insert(AuthUser { id, username, role });
@@ -318,7 +349,7 @@ pub async fn create_user(
     check_password(&u.password, &u.username)?;
     if Role::parse(&u.role).is_none() {
         return Err(AppError::BadRequest(
-            "role must be admin, manager or cashier".into(),
+            "role must be business_owner, administrator, manager, accountant, salesperson, storekeeper or viewer".into(),
         ));
     }
     let pw = u.password.clone();
