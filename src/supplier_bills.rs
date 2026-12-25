@@ -57,7 +57,7 @@ pub async fn create(State(db):State<Db>,Extension(me):Extension<AuthUser>,Json(r
             ],
         ).await?;
     }
-    let row=sqlx::query_as::<_,BillRow>(&format!("{SELECT_BILLS} WHERE b.id=$1 GROUP BY b.id,s.name"))
+    let row=sqlx::query_as::<_,BillRow>(&format!("{SELECT_BILLS} WHERE b.id=$1 AND b.business_id=$2 GROUP BY b.id,s.name"))
         .bind(id).bind(me.business_id).fetch_one(&mut *tx).await?;
     audit::log(&mut tx,Some(&me),"supplier_bill.create","supplier_bill",Some(id),json!({
         "purchase_order_id":req.purchase_order_id,"supplier_id":supplier_id,"total_cents":total,"due_date":req.due_date
