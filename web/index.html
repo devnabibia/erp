@@ -169,7 +169,6 @@ async function api(path,o={}){
   const r=await fetch(path,{method:o.method||'GET',headers:{'content-type':'application/json',...(token?{Authorization:'Bearer '+token}:{})},body:o.body?JSON.stringify(o.body):undefined});
   const j=await r.json().catch(()=>({}));
   if(r.status===401&&token){signOut();throw new Error('Session expired, please sign in')}
-  appView('pos');
   if(!r.ok)throw new Error(j.error||r.statusText);
   return j;
 }
@@ -177,7 +176,7 @@ async function loginRequest(body){
   const r=await fetch('/login',{method:'POST',credentials:'same-origin',cache:'no-store',
     headers:{'content-type':'application/json'},body:JSON.stringify(body)});
   const j=await r.json().catch(()=>({}));
-  if(r.status===401)throw new Error(body.otp?'That code is incorrect or expired':'Username or password is incorrect');
+  if(r.status===401)throw new Error('Username or password is incorrect');
   if(!r.ok)throw new Error(j.error||r.statusText);
   return j;
 }
@@ -205,7 +204,6 @@ function loginView(){
 function finishLogin(r,u){
   token=r.token;role=r.role;user=u;
   sessionStorage.setItem('t',token);sessionStorage.setItem('r',role);sessionStorage.setItem('u',user);
-  appView('pos');
   appView('pos');
 }
 
@@ -858,15 +856,11 @@ async function auditV(){
 /* ---------- Users & account ---------- */
 async function usersV(){
   const us=await api('/users');
-
-  <div class="cols"><form class="card" id="uf"><h3>New user</h3>
-   <label>Username<input id="u1" required></label><label>Password (10+ characters)<input id="u2" type="password" minlength="10" required></label>
-   <label>Role<select id="u3"><option>cashier</option><option>manager</option><option>admin</option></select></label><button class="pri">Create user</button></form>
-  <form class="card" id="rf2"><h3>Reset another user's password</h3><label>User<select id="r1">${us.filter(u=>u.username!==user).map(u=>`<option value="${u.id}">${esc(u.username)}</option>`).join('')}</select></label>
-   <label>New password (10+ characters)<input id="r2" type="password" minlength="10" required></label><button class="pri">Reset password</button></form></div>`;
+  V().innerHTML=`<div class="card"><table><tr><th>User</th><th>Role</th><th>Status</th><th></th></tr>${us.map(u=>`<tr><td>${esc(u.username)}</td><td>${esc(u.role)}</td><td>${u.active?'active':'disabled'}</td><td>${u.username===user?'<span class="mut">you</span>':`<button class="sm" data-uid="${u.id}" data-on="${u.active?1:0}">${u.active?'Deactivate':'Activate'}</button>`}</td></tr>`).join('')}</table></div>
+  <div class="cols"><form class="card" id="uf"><h3>New user</h3><label>Username<input id="u1" required></label><label>Password (10+ characters)<input id="u2" type="password" minlength="10" required></label><label>Role<select id="u3"><option>cashier</option><option>manager</option><option>admin</option></select></label><button class="pri">Create user</button></form>
+  <form class="card" id="rf2"><h3>Reset another user's password</h3><label>User<select id="r1">${us.filter(u=>u.username!==user).map(u=>`<option value="${u.id}">${esc(u.username)}</option>`).join('')}</select></label><label>New password (10+ characters)<input id="r2" type="password" minlength="10" required></label><button class="pri">Reset password</button></form></div>`;
   $('#uf').onsubmit=async e=>{e.preventDefault();try{await api('/users',{method:'POST',body:{username:$('#u1').value,password:$('#u2').value,role:$('#u3').value}});toast('User created');usersV()}catch(x){toast(x.message,1)}};
   $('#rf2').onsubmit=async e=>{e.preventDefault();try{await api('/users/'+$('#r1').value+'/password',{method:'POST',body:{password:$('#r2').value}});toast('Password reset; their sessions were ended');$('#r2').value=''}catch(x){toast(x.message,1)}};
-
   document.querySelectorAll('[data-uid]').forEach(b=>b.onclick=async()=>{try{await api('/users/'+b.dataset.uid+(b.dataset.on==='1'?'/deactivate':'/activate'),{method:'POST'});usersV()}catch(x){toast(x.message,1)}});
 }
 async function acct(){
