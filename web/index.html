@@ -684,14 +684,14 @@ function zLines(t,s){
     ln('Card sales (not in drawer)',money(t.card_sales_cents))+ln('Mobile sales (not in drawer)',money(t.mobile_sales_cents))+ln('Credit sales (not in drawer)',money(t.credit_sales_cents));
 }
 async function till(){
-  const [cur,mine]=await Promise.all([api('/till/current'),api('/till/mine')]);
+  const [cur,mine,branches]=await Promise.all([api('/till/current'),api('/till/mine'),api('/branches')]);
   const all=isMgr()?await api('/till/sessions'):[];
   let h='';
   if(lastZ){const z=lastZ;lastZ=null;
     h+=`<div class="card"><h3>Till closed</h3>${zLines(z.totals,z.session)}<div class="row"><span>Counted</span><b>${money(z.session.counted_cash_cents)}</b></div>
     <div class="total"><span>Result</span><b class="${varCls(z.session.variance_cents)}">${varText(z.session.variance_cents)}</b></div></div>`}
   if(!cur.open){
-    h+=`<form class="card" id="tof" style="max-width:380px"><h3>Open till</h3><label>Opening cash<input id="t1" type="number" step="0.01" min="0" value="0" required></label><button class="pri">Open till</button></form>`;
+    h+=`<form class="card" id="tof" style="max-width:380px"><h3>Open till</h3><label>Branch<select id="tb" required>${branches.map(b=>`<option value="${b.id}">${esc(b.name)}</option>`).join("")}</select></label><label>Opening cash<input id="t1" type="number" step="0.01" min="0" value="0" required></label><button class="pri">Open till</button></form>`;
   }else{
     const t=cur.totals,s=cur.session,st=(l,v)=>`<div class="stat"><span>${l}</span><b>${v}</b></div>`;
     h+=`<div class="stats">${st('Opened (UTC)',esc(s.opened_at.slice(11,16)))}${st('Sales on this till',t.sales_count)}${st('Cash sales',money(t.cash_sales_cents))}${st('Expected in drawer',money(t.expected_cash_cents))}</div>
@@ -704,7 +704,7 @@ async function till(){
   h+=`<div class="card"><h3>My recent sessions</h3>${sessRows(mine,false)}</div>`;
   if(isMgr())h+=`<div class="card"><h3>All sessions</h3>${sessRows(all,true)}<div id="sdet"></div></div>`;
   V().innerHTML=h;
-  if(!cur.open)$('#tof').onsubmit=async e=>{e.preventDefault();try{await api('/till/open',{method:'POST',body:{opening_float_cents:cents($('#t1').value)}});toast('Till opened');till()}catch(x){toast(x.message,1)}};
+  if(!cur.open)$('#tof').onsubmit=async e=>{e.preventDefault();try{await api('/till/open',{method:'POST',body:{branch_id:+$('#tb').value,opening_float_cents:cents($('#t1').value)}});toast('Till opened');till()}catch(x){toast(x.message,1)}};
   else{
     $('#tmf').onsubmit=async e=>{e.preventDefault();try{await api('/till/movements',{method:'POST',body:{direction:$('#m1').value,amount_cents:cents($('#m2').value),reason:$('#m3').value}});toast('Recorded');till()}catch(x){toast(x.message,1)}};
     $('#tcf').onsubmit=async e=>{e.preventDefault();try{lastZ=await api('/till/close',{method:'POST',body:{counted_cash_cents:cents($('#c1t').value),note:$('#c2t').value||null}});till()}catch(x){toast(x.message,1)}};
