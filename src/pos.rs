@@ -124,7 +124,7 @@ pub async fn checkout(
     let assigned: Option<i64> = sqlx::query_scalar("SELECT branch_id FROM users WHERE id=$1 AND business_id=$2")
         .bind(user.id).bind(user.business_id).fetch_one(&mut *tx).await?;
     let assigned = assigned.filter(|_| user.role == crate::auth::Role::Cashier);
-    let branch_id = match req.branch_id.or(assigned) { Some(id) => id, None => sqlx::query_scalar("SELECT MIN(id) FROM branches WHERE active AND business_id=$1").bind(user.business_id).fetch_one(&mut *tx).await?.ok_or_else(|| AppError::BadRequest("no active branch is available".into()))? };
+    let branch_id = match req.branch_id.or(assigned) { Some(id) => id, None => sqlx::query_scalar::<_, Option<i64>>("SELECT MIN(id) FROM branches WHERE active AND business_id=$1").bind(user.business_id).fetch_one(&mut *tx).await?.ok_or_else(|| AppError::BadRequest("no active branch is available".into()))? };
     if assigned.is_some_and(|b| b != branch_id) {
         return Err(AppError::Forbidden);
     }
