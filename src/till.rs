@@ -330,6 +330,11 @@ pub async fn force_close(
     .bind(id)
     .fetch_one(&mut *tx)
     .await?;
+    match s.branch_id {
+        Some(branch_id) => crate::auth::ensure_branch_access(&mut tx, &me, branch_id).await?,
+        None if matches!(me.role, crate::auth::Role::BusinessOwner | crate::auth::Role::Administrator | crate::auth::Role::Admin) => {},
+        None => return Err(AppError::Forbidden),
+    }
     if s.closed_at.is_some() {
         return Err(AppError::Conflict("that till is already closed".into()));
     }
