@@ -913,6 +913,7 @@ mod tests {
     fn module_permissions_separate_accounting_stock_sales_and_read_only_roles() {
         use axum::http::Method;
         assert!(Role::Accountant.can_access(Role::Manager, &Method::GET, "/journal-entries"));
+        assert!(Role::Admin.can_access(Role::Manager, &Method::GET, "/accounts"));
         assert!(!Role::Accountant.can_access(Role::Manager, &Method::POST, "/sales"));
         assert!(Role::Storekeeper.can_access(Role::Manager, &Method::POST, "/inventory/adjust"));
         assert!(Role::Storekeeper.can_access(Role::Manager, &Method::POST, "/purchase-orders/12/receive"));
