@@ -3,7 +3,7 @@ use axum::{
     extract::{Path, State},
     http::{header::AUTHORIZATION, Request, StatusCode},
     middleware::{self, Next},
-    response::Response,
+    response::{IntoResponse, Response},
     routing::{get, post},
     Json, Router,
 };
@@ -12,14 +12,10 @@ use sqlx::{postgres::PgPoolOptions, PgPool};
 use std::{env, net::SocketAddr};
 
 #[derive(Clone)]
-struct AppState {
-    db: PgPool,
-}
+struct AppState { db: PgPool }
 
 #[derive(Serialize)]
-struct ApiError {
-    error: String,
-}
+struct ApiError { error: String }
 
 fn error(status: StatusCode, message: &'static str) -> (StatusCode, Json<ApiError>) {
     (status, Json(ApiError { error: message.into() }))
@@ -30,13 +26,10 @@ async fn operator_only(
     request: Request<Body>,
     next: Next,
 ) -> Response {
-    let supplied = request
-        .headers()
-        .get(AUTHORIZATION)
+    let supplied = request.headers().get(AUTHORIZATION)
         .and_then(|value| value.to_str().ok())
         .and_then(|value| value.strip_prefix("Bearer "))
-        .unwrap_or("")
-        .as_bytes();
+        .unwrap_or("").as_bytes();
     let expected = expected.as_bytes();
     let mut difference = supplied.len() ^ expected.len();
     for index in 0..supplied.len().max(expected.len()) {
@@ -70,20 +63,12 @@ struct Tenant {
     lifecycle_state: String,
     deployment_ref: Option<String>,
     database_ref: Option<String>,
-    created_at: chrono_placeholder::Timestamp,
-    updated_at: chrono_placeholder::Timestamp,
-}
-
-// Keep timestamps serialized by PostgreSQL as RFC3339 text without exposing DB-specific types.
-mod chrono_placeholder {
-    pub type Timestamp = String;
+    created_at: String,
+    updated_at: String,
 }
 
 #[derive(Deserialize)]
-struct Transition {
-    to_state: String,
-    note: String,
-}
+struct Transition { to_state: String, note: String }
 
 async fn health() -> &'static str { "ok" }
 
@@ -105,32 +90,36 @@ async fn create_tenant(
         return Err(error(StatusCode::BAD_REQUEST, "invalid tenant details or request key"));
     }
 
-    if let Some(existing) = sqlx::query_as::<_, Tenant>(
-        "SELECT id,business_name,slug,plan_code,lifecycle_state,deployment_ref,database_ref,created_at::text,updated_at::text FROM tenants WHERE request_key=$1"
-    ).bind(request_key).fetch_optional(&state.db).await.map_err(|_| error(StatusCode::INTERNAL_SERVER_ERROR, "database error"))? {
-        return Ok((StatusCode::OK, Json(existing)));
-    }
-
-    let mut tx = state.db.begin().await.map_err(|_| error(StatusCode::INTERNAL_SERVER_ERROR, "database error"))?;
-    let created = sqlx::query_as::<_, Tenant>(
-        "INSERT INTO tenants (business_name,slug,plan_code,request_key) VALUES ($1,$2,$3,$4) RETURNING id,business_name,slug,plan_code,lifecycle_state,deployment_ref,database_ref,created_at::text,updated_at::text"
+    let mut tx = state.db.begin().await
+        .map_err(|_| error(StatusCode::INTERNAL_SERVER_ERROR, "database error"))?;
+    let inserted = sqlx::query_as::<_, Tenant>(
+        "INSERT INTO control.tenants (business_name,slug,plan_code,request_key) VALUES ($1,$2,$3,$4) ON CONFLICT (request_key) DO NOTHING RETURNING id,business_name,slug,plan_code,lifecycle_state,deployment_ref,database_ref,created_at::text,updated_at::text"
     )
     .bind(name).bind(slug).bind(input.plan_code.trim()).bind(request_key)
-    .fetch_one(&mut *tx).await;
-    let tenant = match created {
-        Ok(row) => row,
-        Err(_) => return Err(error(StatusCode::CONFLICT, "slug or request key already exists")),
+    .fetch_optional(&mut *tx).await
+    .map_err(|_| error(StatusCode::CONFLICT, "slug already exists or tenant details conflict"))?;
+
+    let (tenant, created) = if let Some(row) = inserted {
+        sqlx::query("INSERT INTO control.tenant_events (tenant_id,event_type,to_state,note) VALUES ($1,'tenant.created','requested','Customer record reserved; infrastructure not yet provisioned')")
+            .bind(row.id).execute(&mut *tx).await
+            .map_err(|_| error(StatusCode::INTERNAL_SERVER_ERROR, "could not record audit event"))?;
+        (row, true)
+    } else {
+        let row = sqlx::query_as::<_, Tenant>(
+            "SELECT id,business_name,slug,plan_code,lifecycle_state,deployment_ref,database_ref,created_at::text,updated_at::text FROM control.tenants WHERE request_key=$1"
+        ).bind(request_key).fetch_one(&mut *tx).await
+            .map_err(|_| error(StatusCode::INTERNAL_SERVER_ERROR, "idempotency lookup failed"))?;
+        (row, false)
     };
-    sqlx::query("INSERT INTO tenant_events (tenant_id,event_type,to_state,note) VALUES ($1,'tenant.created','requested','Customer record created; infrastructure not yet provisioned')")
-        .bind(tenant.id).execute(&mut *tx).await
-        .map_err(|_| error(StatusCode::INTERNAL_SERVER_ERROR, "could not record audit event"))?;
     tx.commit().await.map_err(|_| error(StatusCode::INTERNAL_SERVER_ERROR, "database error"))?;
-    Ok((StatusCode::CREATED, Json(tenant)))
+    Ok((if created { StatusCode::CREATED } else { StatusCode::OK }, Json(tenant)))
 }
 
-async fn list_tenants(State(state): State<AppState>) -> Result<Json<Vec<Tenant>>, (StatusCode, Json<ApiError>)> {
+async fn list_tenants(
+    State(state): State<AppState>,
+) -> Result<Json<Vec<Tenant>>, (StatusCode, Json<ApiError>)> {
     let rows = sqlx::query_as::<_, Tenant>(
-        "SELECT id,business_name,slug,plan_code,lifecycle_state,deployment_ref,database_ref,created_at::text,updated_at::text FROM tenants ORDER BY created_at DESC LIMIT 500"
+        "SELECT id,business_name,slug,plan_code,lifecycle_state,deployment_ref,database_ref,created_at::text,updated_at::text FROM control.tenants ORDER BY created_at DESC LIMIT 500"
     ).fetch_all(&state.db).await
         .map_err(|_| error(StatusCode::INTERNAL_SERVER_ERROR, "database error"))?;
     Ok(Json(rows))
@@ -141,7 +130,7 @@ async fn get_tenant(
     Path(id): Path<uuid::Uuid>,
 ) -> Result<Json<Tenant>, (StatusCode, Json<ApiError>)> {
     let row = sqlx::query_as::<_, Tenant>(
-        "SELECT id,business_name,slug,plan_code,lifecycle_state,deployment_ref,database_ref,created_at::text,updated_at::text FROM tenants WHERE id=$1"
+        "SELECT id,business_name,slug,plan_code,lifecycle_state,deployment_ref,database_ref,created_at::text,updated_at::text FROM control.tenants WHERE id=$1"
     ).bind(id).fetch_optional(&state.db).await
         .map_err(|_| error(StatusCode::INTERNAL_SERVER_ERROR, "database error"))?
         .ok_or_else(|| error(StatusCode::NOT_FOUND, "tenant not found"))?;
@@ -167,39 +156,41 @@ async fn transition_tenant(
     if note.is_empty() || note.len() > 1000 {
         return Err(error(StatusCode::BAD_REQUEST, "a transition note is required"));
     }
-    let mut tx = state.db.begin().await.map_err(|_| error(StatusCode::INTERNAL_SERVER_ERROR, "database error"))?;
-    let current: Option<String> = sqlx::query_scalar("SELECT lifecycle_state FROM tenants WHERE id=$1 FOR UPDATE")
-        .bind(id).fetch_optional(&mut *tx).await
+    let mut tx = state.db.begin().await
+        .map_err(|_| error(StatusCode::INTERNAL_SERVER_ERROR, "database error"))?;
+    let current: Option<String> = sqlx::query_scalar(
+        "SELECT lifecycle_state FROM control.tenants WHERE id=$1 FOR UPDATE"
+    ).bind(id).fetch_optional(&mut *tx).await
         .map_err(|_| error(StatusCode::INTERNAL_SERVER_ERROR, "database error"))?;
     let from = current.ok_or_else(|| error(StatusCode::NOT_FOUND, "tenant not found"))?;
     if !transition_allowed(&from, &input.to_state) {
         return Err(error(StatusCode::CONFLICT, "lifecycle transition is not allowed"));
     }
-    sqlx::query("UPDATE tenants SET lifecycle_state=$2,updated_at=now() WHERE id=$1")
+    sqlx::query("UPDATE control.tenants SET lifecycle_state=$2,updated_at=now() WHERE id=$1")
         .bind(id).bind(&input.to_state).execute(&mut *tx).await
         .map_err(|_| error(StatusCode::INTERNAL_SERVER_ERROR, "database error"))?;
-    sqlx::query("INSERT INTO tenant_events (tenant_id,event_type,from_state,to_state,note) VALUES ($1,'tenant.state_changed',$2,$3,$4)")
+    sqlx::query("INSERT INTO control.tenant_events (tenant_id,event_type,from_state,to_state,note) VALUES ($1,'tenant.state_changed',$2,$3,$4)")
         .bind(id).bind(&from).bind(&input.to_state).bind(note).execute(&mut *tx).await
         .map_err(|_| error(StatusCode::INTERNAL_SERVER_ERROR, "could not record audit event"))?;
     let row = sqlx::query_as::<_, Tenant>(
-        "SELECT id,business_name,slug,plan_code,lifecycle_state,deployment_ref,database_ref,created_at::text,updated_at::text FROM tenants WHERE id=$1"
+        "SELECT id,business_name,slug,plan_code,lifecycle_state,deployment_ref,database_ref,created_at::text,updated_at::text FROM control.tenants WHERE id=$1"
     ).bind(id).fetch_one(&mut *tx).await
         .map_err(|_| error(StatusCode::INTERNAL_SERVER_ERROR, "database error"))?;
     tx.commit().await.map_err(|_| error(StatusCode::INTERNAL_SERVER_ERROR, "database error"))?;
     Ok(Json(row))
 }
 
-async fn main_router(db: PgPool, operator_key: String) -> anyhow::Result<()> {
+async fn serve(db: PgPool, operator_key: String) -> anyhow::Result<()> {
     let state = AppState { db };
-    let app = Router::new()
-        .route("/health", get(health))
+    let protected = Router::new()
         .route("/tenants", post(create_tenant).get(list_tenants))
         .route("/tenants/:id", get(get_tenant))
         .route("/tenants/:id/transition", post(transition_tenant))
         .with_state(state)
         .layer(middleware::from_fn_with_state(operator_key, operator_only));
-
-    let address: SocketAddr = env::var("BIND").unwrap_or_else(|_| "0.0.0.0:3001".into()).parse()?;
+    let app = Router::new().route("/health", get(health)).merge(protected);
+    let address: SocketAddr = env::var("BIND")
+        .unwrap_or_else(|_| "0.0.0.0:3001".into()).parse()?;
     let listener = tokio::net::TcpListener::bind(address).await?;
     axum::serve(listener, app).await?;
     Ok(())
@@ -216,5 +207,5 @@ async fn main() -> anyhow::Result<()> {
     }
     let db = PgPoolOptions::new().max_connections(5).connect(&database_url).await?;
     sqlx::migrate!("./migrations").run(&db).await?;
-    main_router(db, operator_key).await
+    serve(db, operator_key).await
 }
