@@ -22,6 +22,13 @@ def request(path, method="GET", payload=None, token=None):
         return json.loads(body) if body else None
 
 
+page = request("/")
+script = request("/platform.js")
+if "NABIBIA ONE" not in page or 'src="/platform.js"' not in page:
+    raise SystemExit("platform dashboard page did not render")
+if "loadBusinesses" not in script:
+    raise SystemExit("platform dashboard script did not render")
+
 deadline = time.monotonic() + 45
 while True:
     try:
