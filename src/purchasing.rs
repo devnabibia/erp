@@ -167,10 +167,10 @@ pub async fn get_one(
     Extension(user): Extension<AuthUser>,
     Path(id): Path<i64>,
 ) -> Result<Json<PoDetail>> {
-    let branch_id: Option<i64> = sqlx::query_scalar(
+    let branch_id: Option<i64> = sqlx::query_as::<_, (Option<i64>,)>(
         "SELECT branch_id FROM purchase_orders WHERE id=$1"
     ).bind(id).fetch_optional(&db).await?
-      .ok_or_else(|| AppError::NotFound("purchase order not found".into()))?;
+      .ok_or_else(|| AppError::NotFound("purchase order not found".into()))?.0;
     if let Some(branch_id) = branch_id {
         let mut conn = db.acquire().await?;
         crate::auth::ensure_branch_access(&mut conn, &user, branch_id).await?;
@@ -203,10 +203,10 @@ pub async fn receive(
     }
     let mut tx = db.begin().await?;
     crate::idempotency::once(&mut tx, me.id, &idem).await?;
-    let order_branch: Option<i64> = sqlx::query_scalar(
+    let order_branch: Option<i64> = sqlx::query_as::<_, (Option<i64>,)>(
         "SELECT branch_id FROM purchase_orders WHERE id=$1 FOR UPDATE"
     ).bind(id).fetch_optional(&mut *tx).await?
-      .ok_or_else(|| AppError::NotFound("purchase order not found".into()))?;
+      .ok_or_else(|| AppError::NotFound("purchase order not found".into()))?.0;
     let branch_id = match req.branch_id.or(order_branch) {
         Some(id) => id,
         None => sqlx::query_scalar(
