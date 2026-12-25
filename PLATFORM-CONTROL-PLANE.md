@@ -49,4 +49,4 @@ Business status changes are recorded in `platform.audit_events`. Suspended or cl
 
 ## Current limits
 
-This is the first isolated control-plane API slice, not the finished Super Admin console. It does not yet provision new businesses, seed their initial owner/branch/chart of accounts, provide password rotation or session-revocation UI, or provision new tenants. Audit history is now available to Super Admins. Keep tenant provisioning disabled and do not deploy this service to production until the dedicated-role CI checks and staging validation pass.
+This is the first isolated control-plane API slice, not the finished Super Admin console. It does not yet provision new businesses, seed their initial owner/branch/chart of accounts, provide password rotation or session-revocation UI. Audit history is now available to Super Admins. Keep tenant provisioning disabled and do not deploy this service to production until the dedicated-role CI checks and staging validation pass.
