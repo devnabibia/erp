@@ -103,6 +103,9 @@ impl Role {
             path.starts_with("/supplier-bills") {
             return accountant && (get || write);
         }
+        if path == "/branches" && write {
+            return manager;
+        }
         if path.starts_with("/inventory") || path.starts_with("/products") ||
             path.starts_with("/suppliers") || path.starts_with("/purchase-orders") ||
             path.starts_with("/stock-transfers") || path.starts_with("/branches") {
@@ -114,6 +117,15 @@ impl Role {
         if path.starts_with("/sales") || path.starts_with("/transactions") ||
             path.starts_with("/customers") || path.starts_with("/shifts") ||
             path.starts_with("/till") {
+            if path.contains("/returns") {
+                return write && (manager || accountant);
+            }
+            if path == "/shifts" || path.starts_with("/shifts/") && !matches!(path, "/shifts/current" | "/shifts/start" | "/shifts/end" | "/shifts/mine") {
+                return get && manager;
+            }
+            if path == "/till/sessions" || path.starts_with("/till/sessions/") {
+                return manager && (get || write);
+            }
             if path.starts_with("/sales") && get && (accountant || viewer) {
                 return true;
             }
