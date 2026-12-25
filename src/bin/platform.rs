@@ -1,0 +1,201 @@
+//! Isolated Nabibia One platform control-plane API.
+//! Deploy as a separate service with PLATFORM_DATABASE_URL, never APP_DATABASE_URL.
+use argon2::{
+    password_hash::{rand_core::{OsRng, RngCore}, PasswordHash, PasswordHasher, PasswordVerifier, SaltString},
+    Argon2,
+};
+use axum::{
+    extract::{Path, Request, State},
+    http::{header::AUTHORIZATION, StatusCode},
+    middleware::{from_fn_with_state, Next},
+    response::{IntoResponse, Response},
+    routing::{get, patch, post},
+    Extension, Json, Router,
+};
+use rand_core::RngCore as _;
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
+use sha2::{Digest, Sha256};
+use sqlx::{postgres::PgPoolOptions, PgPool};
+use std::net::SocketAddr;
+
+#[derive(Clone)]
+struct AppState { db: PgPool }
+
+#[derive(Clone)]
+struct Admin { id: i64, username: String }
+
+#[derive(Deserialize)]
+struct Login { username: String, password: String }
+
+#[derive(Deserialize)]
+struct StatusChange { status: String }
+
+#[derive(Serialize)]
+struct Business {
+    id: i64,
+    name: String,
+    status: String,
+    created_at: String,
+}
+
+fn hash_password(password: &str) -> anyhow::Result<String> {
+    let salt = SaltString::generate(&mut OsRng);
+    Ok(Argon2::default().hash_password(password.as_bytes(), &salt)?.to_string())
+}
+
+fn verify_password(hash: &str, password: &str) -> bool {
+    PasswordHash::new(hash).ok().is_some_and(|parsed|
+        Argon2::default().verify_password(password.as_bytes(), &parsed).is_ok())
+}
+
+fn token_hash(token: &str) -> String {
+    Sha256::digest(token.as_bytes()).iter().map(|b| format!("{b:02x}")).collect()
+}
+
+fn error(status: StatusCode, message: &'static str) -> Response {
+    (status, Json(json!({"error": message}))).into_response()
+}
+
+async fn bootstrap_admin(db: &PgPool) -> anyhow::Result<()> {
+    let count: i64 = sqlx::query_scalar("SELECT count(*) FROM platform.admins")
+        .fetch_one(db).await?;
+    if count > 0 { return Ok(()); }
+
+    let username = std::env::var("PLATFORM_BOOTSTRAP_USERNAME")
+        .map_err(|_| anyhow::anyhow!("set PLATFORM_BOOTSTRAP_USERNAME for first platform-admin bootstrap"))?;
+    let password = std::env::var("PLATFORM_BOOTSTRAP_PASSWORD")
+        .map_err(|_| anyhow::anyhow!("set PLATFORM_BOOTSTRAP_PASSWORD for first platform-admin bootstrap"))?;
+    if username.trim().len() < 3 || username.len() > 100 || password.chars().count() < 16 || password.chars().count() > 128 {
+        anyhow::bail!("bootstrap username must be 3-100 characters and password 16-128 characters");
+    }
+    let password_hash = hash_password(&password)?;
+    sqlx::query("INSERT INTO platform.admins(username,password_hash) VALUES($1,$2)")
+        .bind(username.trim()).bind(password_hash).execute(db).await?;
+    println!("Bootstrapped the initial platform administrator");
+    Ok(())
+}
+
+async fn health() -> &'static str { "ok" }
+
+async fn login(
+    State(state): State<AppState>,
+    Json(input): Json<Login>,
+) -> Result<Json<Value>, Response> {
+    let username = input.username.trim();
+    if username.is_empty() || username.len() > 100 || input.password.len() > 128 {
+        return Err(error(StatusCode::BAD_REQUEST, "invalid credentials format"));
+    }
+    let row: Option<(i64, String)> = sqlx::query_as(
+        "SELECT id,password_hash FROM platform.admins WHERE username=$1 AND active=TRUE"
+    ).bind(username).fetch_optional(&state.db).await
+        .map_err(|_| error(StatusCode::INTERNAL_SERVER_ERROR, "authentication unavailable"))?;
+    let Some((admin_id, password_hash)) = row else {
+        return Err(error(StatusCode::UNAUTHORIZED, "invalid username or password"));
+    };
+    if !verify_password(&password_hash, &input.password) {
+        return Err(error(StatusCode::UNAUTHORIZED, "invalid username or password"));
+    }
+    let mut raw = [0u8; 32];
+    OsRng.fill_bytes(&mut raw);
+    let token: String = raw.iter().map(|b| format!("{b:02x}")).collect();
+    let hash = token_hash(&token);
+    sqlx::query("INSERT INTO platform.sessions(token_hash,admin_id,expires_at) VALUES($1,$2,now()+interval '12 hours')")
+        .bind(hash).bind(admin_id).execute(&state.db).await
+        .map_err(|_| error(StatusCode::INTERNAL_SERVER_ERROR, "could not create session"))?;
+    sqlx::query("UPDATE platform.admins SET last_login_at=now() WHERE id=$1")
+        .bind(admin_id).execute(&state.db).await
+        .map_err(|_| error(StatusCode::INTERNAL_SERVER_ERROR, "could not update login"))?;
+    Ok(Json(json!({"token":token,"expires_in":43200,"username":username})))
+}
+
+async fn require_admin(
+    State(state): State<AppState>,
+    mut request: Request,
+    next: Next,
+) -> Result<Response, Response> {
+    let token = request.headers().get(AUTHORIZATION)
+        .and_then(|v| v.to_str().ok())
+        .and_then(|v| v.strip_prefix("Bearer "))
+        .ok_or_else(|| error(StatusCode::UNAUTHORIZED, "authentication required"))?;
+    let admin: Option<Admin> = sqlx::query_as(
+        "SELECT a.id,a.username FROM platform.sessions s
+         JOIN platform.admins a ON a.id=s.admin_id
+         WHERE s.token_hash=$1 AND s.expires_at>now()
+           AND s.last_seen>now()-interval '12 hours' AND a.active=TRUE"
+    ).bind(token_hash(token)).fetch_optional(&state.db).await
+        .map_err(|_| error(StatusCode::INTERNAL_SERVER_ERROR, "authentication unavailable"))?;
+    let admin = admin.ok_or_else(|| error(StatusCode::UNAUTHORIZED, "session expired"))?;
+    sqlx::query("UPDATE platform.sessions SET last_seen=now() WHERE token_hash=$1")
+        .bind(token_hash(token)).execute(&state.db).await
+        .map_err(|_| error(StatusCode::INTERNAL_SERVER_ERROR, "session update failed"))?;
+    request.extensions_mut().insert(admin);
+    Ok(next.run(request).await)
+}
+
+async fn me(Extension(admin): Extension<Admin>) -> Json<Value> {
+    Json(json!({"id":admin.id,"username":admin.username,"role":"super_admin"}))
+}
+
+async fn businesses(State(state): State<AppState>) -> Result<Json<Vec<Business>>, Response> {
+    let rows = sqlx::query_as::<_, (i64,String,String,String)>(
+        "SELECT id,name,status,to_char(created_at AT TIME ZONE 'UTC','YYYY-MM-DD HH24:MI:SS')
+         FROM erp.businesses ORDER BY id"
+    ).fetch_all(&state.db).await
+        .map_err(|_| error(StatusCode::INTERNAL_SERVER_ERROR, "could not list businesses"))?;
+    Ok(Json(rows.into_iter().map(|(id,name,status,created_at)|
+        Business{id,name,status,created_at}).collect()))
+}
+
+async fn change_business_status(
+    State(state): State<AppState>,
+    Extension(admin): Extension<Admin>,
+    Path(id): Path<i64>,
+    Json(change): Json<StatusChange>,
+) -> Result<Json<Value>, Response> {
+    if !matches!(change.status.as_str(), "active" | "suspended" | "closed") {
+        return Err(error(StatusCode::BAD_REQUEST, "status must be active, suspended or closed"));
+    }
+    let row: Option<(i64,String,String)> = sqlx::query_as(
+        "UPDATE erp.businesses SET status=$2 WHERE id=$1 RETURNING id,name,status"
+    ).bind(id).bind(&change.status).fetch_optional(&state.db).await
+        .map_err(|_| error(StatusCode::INTERNAL_SERVER_ERROR, "could not update business"))?;
+    let Some((business_id,name,status)) = row else {
+        return Err(error(StatusCode::NOT_FOUND, "business not found"));
+    };
+    sqlx::query(
+        "INSERT INTO platform.audit_events(admin_id,action,target_type,target_id,details)
+         VALUES($1,$2,'business',$3,$4)"
+    ).bind(admin.id)
+     .bind(format!("business.status.{}", status))
+     .bind(business_id)
+     .bind(json!({"name":name,"status":status}))
+     .execute(&state.db).await
+     .map_err(|_| error(StatusCode::INTERNAL_SERVER_ERROR, "business updated but audit write failed"))?;
+    Ok(Json(json!({"id":business_id,"name":name,"status":status})))
+}
+
+#[tokio::main]
+async fn main() -> anyhow::Result<()> {
+    let url = std::env::var("PLATFORM_DATABASE_URL")
+        .map_err(|_| anyhow::anyhow!("PLATFORM_DATABASE_URL is required; do not use the ERP runtime URL"))?;
+    let db = PgPoolOptions::new().max_connections(5).connect(&url).await?;
+    bootstrap_admin(&db).await?;
+    let state = AppState { db };
+    let protected = Router::new()
+        .route("/platform/me", get(me))
+        .route("/platform/businesses", get(businesses))
+        .route("/platform/businesses/:id/status", patch(change_business_status))
+        .route_layer(from_fn_with_state(state.clone(), require_admin));
+    let app = Router::new()
+        .route("/health", get(health))
+        .route("/platform/login", post(login))
+        .merge(protected)
+        .with_state(state);
+    let port: u16 = std::env::var("PORT").ok().and_then(|v| v.parse().ok()).unwrap_or(3001);
+    let addr = SocketAddr::from(([0,0,0,0], port));
+    let listener = tokio::net::TcpListener::bind(addr).await?;
+    println!("Nabibia One platform control plane listening on {addr}");
+    axum::serve(listener, app).await?;
+    Ok(())
+}
