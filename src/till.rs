@@ -367,19 +367,29 @@ pub async fn mine(
     Ok(Json(rows))
 }
 
-pub async fn all(State(db): State<Db>) -> Result<Json<Vec<SessionRow>>> {
-    let rows = sqlx::query_as::<_, SessionRow>(&format!("{ROW_SQL} ORDER BY s.id DESC LIMIT 100"))
-        .fetch_all(&db)
-        .await?;
+pub async fn all(State(db): State<Db>, Extension(u): Extension<AuthUser>) -> Result<Json<Vec<SessionRow>>> {
+    let rows = sqlx::query_as::<_, SessionRow>(&format!("{ROW_SQL}
+        WHERE (s.branch_id IS NOT NULL AND (
+            EXISTS(SELECT 1 FROM user_branch_memberships m WHERE m.user_id=$1 AND m.branch_id=s.branch_id)
+            OR EXISTS(SELECT 1 FROM users me WHERE me.id=$1 AND me.branch_id=s.branch_id)
+            OR $2 IN ('admin','business_owner','administrator')
+        )) OR (s.branch_id IS NULL AND $2 IN ('admin','business_owner','administrator'))
+        ORDER BY s.id DESC LIMIT 100"))
+        .bind(u.id).bind(u.role.as_str()).fetch_all(&db).await?;
     Ok(Json(rows))
 }
 
-pub async fn detail(State(db): State<Db>, Path(id): Path<i64>) -> Result<Json<Value>> {
+pub async fn detail(State(db): State<Db>, Extension(u): Extension<AuthUser>, Path(id): Path<i64>) -> Result<Json<Value>> {
     let mut c = db.acquire().await?;
     let s = sqlx::query_as::<_, Session>(&format!("SELECT {SCOLS} FROM cash_sessions WHERE id=$1"))
         .bind(id)
         .fetch_one(&mut *c)
         .await?;
+    match s.branch_id {
+        Some(branch_id) => crate::auth::ensure_branch_access(&mut c, &u, branch_id).await?,
+        None if matches!(u.role, crate::auth::Role::BusinessOwner | crate::auth::Role::Administrator | crate::auth::Role::Admin) => {},
+        None => return Err(AppError::Forbidden),
+    }
     let t = totals(&mut c, &s).await?;
     let username: String = sqlx::query_scalar("SELECT username FROM users WHERE id=$1")
         .bind(s.user_id)
