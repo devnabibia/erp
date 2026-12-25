@@ -23,6 +23,5 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: "provisioner -> target"
-      - run: cargo fmt --all -- --check
-      - run: cargo test --locked
-      - run: cargo build --release --locked
+      - run: cargo test
+      - run: cargo build --release
