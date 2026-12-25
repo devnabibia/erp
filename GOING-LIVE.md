@@ -11,7 +11,7 @@
    unit, and `deploy/erp.env.example` as `/etc/erp/erp.env` (mode 600). Set real passwords.
 3. **Reverse proxy with HTTPS** (`deploy/nginx-erp.conf` or `deploy/Caddyfile`). The app must listen on `127.0.0.1` only,
    with `TRUST_PROXY=1`. If the app were reachable directly, anyone could forge the client address.
-4. **First start** with `ADMIN_PASSWORD` set (10+ characters), sign in, change it in the Account tab and create real users, then remove `ADMIN_PASSWORD` from the env file.
+4. **First start** with `ADMIN_PASSWORD` set (10+ characters), sign in, change it in the Account tab, create real users, then remove `ADMIN_PASSWORD` from the env file.
 5. **Backups on a timer** (`deploy/erp-backup.*`), copied off the machine, plus the weekly restore test
    (`deploy/erp-verify-restore.*`). Do one manual restore drill before you rely on any of it.
 6. **Watch it**: `GET /health` is a liveness check for the HTTP process. `GET /ready` checks database connectivity and required schema, including partial purchase receiving and the return-accounting cost snapshot/account, returning HTTP 503 until those migrations are current. Use `/ready` for operator checks; switch the platform health-check path to `/ready` only after a deployment migration step is configured. Also monitor failed systemd units (backup and restore-test failures must reach a human), disk space, and PostgreSQL itself.
@@ -81,7 +81,7 @@ After changing the Render start command and variables, wait for the deployment t
   shown once. From then on, signing in asks for a 6-digit code (RFC 6238) or a recovery code. Each code works once, a code
   from 30 seconds either side of now is accepted, and wrong codes count toward the login rate limit like wrong passwords.
   Turning 2FA off needs the password and a code, so a stolen session alone cannot remove it.
-- **Make it compulsory** with `REQUIRE_MFA=admin,manager` (roles, or `all`). Those users can sign in but can only reach the
+
   Account tab and sign-out until they have enrolled.
 - **Lost phone.** An admin resets someone else's 2FA from the Users tab (their sessions end and they enrol again). If the
   **only admin** loses their phone and recovery codes, nobody can reset them through the app; use the break-glass SQL as the
@@ -110,7 +110,6 @@ After changing the Render start command and variables, wait for the deployment t
 | `CSP_MODE` | `enforce` (default), `report-only`, `off` |
 | `HSTS=1` | send HSTS even if the proxy doesn't forward the scheme |
 | `LOGIN_BLOCK_SECS` | rate-limit block length, default 900 |
-| `REQUIRE_MFA` | roles that must use two-factor authentication, e.g. `admin,manager` or `all` |
 | `IDLE_TIMEOUT_SECS` | sign users out after this long without activity, default 7200 |
 
 `erp migrate` applies migrations and exits.
@@ -144,7 +143,6 @@ What is **not**, so you can decide:
 
 ## What was verified, and how
 
-Verified by running it: two-factor authentication (an independent TOTP implementation in Python checking the Rust one,
 plus the RFC 6238 test vectors in `cargo test`): enrolment, code reuse and replay refused, drift window, recovery codes
 single-use, six simultaneous sign-ins with one code giving exactly one winner, guessing codes rate limited, turning it off,
 admin reset, `REQUIRE_MFA` enforcement, the idle timeout, and the break-glass SQL (63 API checks, also run as the restricted
@@ -167,3 +165,5 @@ Dockerfile; running behind a real certificate authority; PostgreSQL versions oth
 ## Password reset email
 
 Set `RESEND_API_KEY`, `RESEND_FROM_EMAIL=no-reply@nabibia.co.ke`, and `APP_BASE_URL` on the Render service. Verify the `nabibia.co.ke` sending domain in Resend first. The application applies the password-reset migration through the existing `scripts/render-start.sh` migration step.
+
+Password recovery is handled through Resend. Configure `RESEND_API_KEY`, `RESEND_FROM_EMAIL=no-reply@nabibia.co.ke`, and `APP_BASE_URL` on the API service, and verify `nabibia.co.ke` in Resend.
