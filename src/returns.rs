@@ -54,15 +54,15 @@ pub struct ReturnDetail {
 
 const RET_COLS: &str = "id, sale_id, user_id, refund_cents, reason, created_at, paid_back_cents, paid_back_method";
 
-async fn load(db: &Db, id: i64) -> Result<ReturnDetail> {
-    let ret = sqlx::query_as::<_, Ret>(&format!("SELECT {RET_COLS} FROM sale_returns WHERE id=$1"))
-        .bind(id)
+async fn load(db: &Db, id: i64, business_id: i64) -> Result<ReturnDetail> {
+    let ret = sqlx::query_as::<_, Ret>(&format!("SELECT {RET_COLS} FROM sale_returns WHERE id=$1 AND business_id=$2"))
+        .bind(id).bind(business_id)
         .fetch_one(db)
         .await?;
     let lines = sqlx::query_as::<_, RetLineOut>(
-        "SELECT product_id, qty, refund_cents FROM sale_return_lines WHERE return_id=$1",
+        "SELECT product_id, qty, refund_cents FROM sale_return_lines WHERE return_id=$1 AND business_id=$2",
     )
-    .bind(id)
+    .bind(id).bind(business_id)
     .fetch_all(db)
     .await?;
     Ok(ReturnDetail { ret, lines })
@@ -89,9 +89,9 @@ pub async fn create(
     let mut tx = db.begin().await?;
     crate::idempotency::once(&mut tx, user.id, &idem).await?;
     let (subtotal, total, method, branch_id): (i64, i64, String, i64) = sqlx::query_as(
-        "SELECT subtotal_cents, total_cents, payment_method, branch_id FROM sales WHERE id=$1 FOR UPDATE",
+        "SELECT subtotal_cents, total_cents, payment_method, branch_id FROM sales WHERE id=$1 AND business_id=$2 FOR UPDATE",
     )
-    .bind(sale_id)
+    .bind(sale_id).bind(user.business_id)
     .fetch_one(&mut *tx)
     .await?;
     crate::auth::ensure_branch_access(&mut *tx, &user, branch_id).await?;
@@ -112,8 +112,8 @@ pub async fn create(
     ordered.sort_by_key(|l| l.product_id);
     for l in ordered {
         let (sold, price, unit_cost): (i64, i64, i64) = sqlx::query_as(
-            "SELECT COALESCE(SUM(qty),0)::BIGINT, COALESCE(MAX(unit_price_cents),0)::BIGINT, COALESCE(MAX(unit_cost_cents),0)::BIGINT FROM sale_lines WHERE sale_id=$1 AND product_id=$2")
-            .bind(sale_id).bind(l.product_id).fetch_one(&mut *tx).await?;
+            "SELECT COALESCE(SUM(qty),0)::BIGINT, COALESCE(MAX(unit_price_cents),0)::BIGINT, COALESCE(MAX(unit_cost_cents),0)::BIGINT FROM sale_lines WHERE sale_id=$1 AND product_id=$2 AND business_id=$3")
+            .bind(sale_id).bind(l.product_id).bind(user.business_id).fetch_one(&mut *tx).await?;
         if sold == 0 {
             return Err(AppError::BadRequest(format!(
                 "product {} was not on this sale",
@@ -123,8 +123,8 @@ pub async fn create(
         // Includes earlier lines of this same request, which are already inserted.
         let returned: i64 = sqlx::query_scalar(
             "SELECT COALESCE(SUM(rl.qty),0)::BIGINT FROM sale_return_lines rl JOIN sale_returns r ON r.id=rl.return_id \
-             WHERE r.sale_id=$1 AND rl.product_id=$2")
-            .bind(sale_id).bind(l.product_id).fetch_one(&mut *tx).await?;
+             WHERE r.sale_id=$1 AND rl.product_id=$2 AND r.business_id=$3 AND rl.business_id=$3")
+            .bind(sale_id).bind(l.product_id).bind(user.business_id).fetch_one(&mut *tx).await?;
         if l.qty > sold - returned {
             return Err(AppError::Conflict(format!(
                 "product {}: only {} left to return (sold {sold}, already returned {returned})",
@@ -243,7 +243,7 @@ pub async fn create(
         "lines": req.lines.iter().map(|l| json!({"product_id": l.product_id, "qty": l.qty})).collect::<Vec<_>>(),
     })).await?;
     tx.commit().await?;
-    Ok(Json(load(&db, ret_id).await?))
+    Ok(Json(load(&db, ret_id, user.business_id).await?))
 }
 
 pub async fn list_for_sale(
@@ -252,15 +252,15 @@ pub async fn list_for_sale(
     Path(sale_id): Path<i64>,
 ) -> Result<Json<Vec<Ret>>> {
     let mut conn = db.acquire().await?;
-    let branch_id: i64 = sqlx::query_scalar("SELECT branch_id FROM sales WHERE id=$1")
-        .bind(sale_id)
+    let branch_id: i64 = sqlx::query_scalar("SELECT branch_id FROM sales WHERE id=$1 AND business_id=$2")
+        .bind(sale_id).bind(user.business_id)
         .fetch_one(&mut *conn)
         .await?;
     crate::auth::ensure_branch_access(&mut conn, &user, branch_id).await?;
     let rows = sqlx::query_as::<_, Ret>(&format!(
-        "SELECT {RET_COLS} FROM sale_returns WHERE sale_id=$1 ORDER BY id"
+        "SELECT {RET_COLS} FROM sale_returns WHERE sale_id=$1 AND business_id=$2 ORDER BY id"
     ))
-    .bind(sale_id)
+    .bind(sale_id).bind(user.business_id)
     .fetch_all(&mut *conn)
     .await?;
     Ok(Json(rows))
