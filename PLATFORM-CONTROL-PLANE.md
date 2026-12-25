@@ -42,10 +42,11 @@ Keep the bootstrap password private. After the first admin is created, changing 
 - `POST /platform/login`
 - `GET /platform/me` (bearer token)
 - `GET /platform/businesses` (bearer token)
+- `GET /platform/audit` (bearer token; latest 100 append-only platform events)
 - `PATCH /platform/businesses/:id/status` with `{"status":"active"}`, `{"status":"suspended"}`, or `{"status":"closed"}` (bearer token)
 
 Business status changes are recorded in `platform.audit_events`. Suspended or closed businesses are denied new authenticated ERP requests.
 
 ## Current limits
 
-This is the first isolated control-plane API slice, not the finished Super Admin console. It does not yet provision new businesses, seed their initial owner/branch/chart of accounts, provide password rotation or session-revocation UI, or expose audit history. Keep tenant provisioning disabled and do not deploy this service to production until the dedicated-role CI checks and staging validation pass.
+This is the first isolated control-plane API slice, not the finished Super Admin console. It does not yet provision new businesses, seed their initial owner/branch/chart of accounts, provide password rotation or session-revocation UI, or provision new tenants. Audit history is now available to Super Admins. Keep tenant provisioning disabled and do not deploy this service to production until the dedicated-role CI checks and staging validation pass.
