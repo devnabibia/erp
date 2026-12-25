@@ -88,6 +88,18 @@ restored = request("/me", token=erp_token, base=ERP_BASE)
 if restored.get("business_id") != business_id:
     raise SystemExit("ERP session did not recover after tenant reactivation")
 
+events = request("/platform/audit", token=token)
+if not isinstance(events, list) or not any(
+    event.get("action") == "business.status.suspended" and event.get("target_id") == business_id
+    for event in events
+):
+    raise SystemExit("platform audit history did not include the suspension event")
+if not any(
+    event.get("action") == "business.status.active" and event.get("target_id") == business_id
+    for event in events
+):
+    raise SystemExit("platform audit history did not include the reactivation event")
+
 # Unknown usernames receive the same password-hash work and are throttled after five failures.
 for _ in range(5):
     try:
