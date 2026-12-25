@@ -9,6 +9,13 @@ DECLARE
   product_one BIGINT;
   supplier_one BIGINT;
   customer_one BIGINT;
+  supplier_two BIGINT;
+  product_two BIGINT;
+  user_two BIGINT;
+  sale_two BIGINT;
+  po_two BIGINT;
+  journal_two BIGINT;
+  account_one BIGINT;
 BEGIN
   INSERT INTO businesses(name) VALUES ('Tenant isolation CI') RETURNING id INTO tenant_two;
 
@@ -22,6 +29,14 @@ BEGIN
 
   INSERT INTO suppliers(name,business_id) VALUES ('Tenant One CI Supplier',1) RETURNING id INTO supplier_one;
   INSERT INTO customers(name,business_id) VALUES ('Tenant One CI Customer',1) RETURNING id INTO customer_one;
+  INSERT INTO suppliers(name,business_id) VALUES ('Tenant Two CI Supplier',tenant_two) RETURNING id INTO supplier_two;
+  INSERT INTO products(sku,name,price_cents,cost_cents,business_id)
+  VALUES ('CI-TENANT-2-SKU','Tenant Two CI Product',200,75,tenant_two)
+  RETURNING id INTO product_two;
+  INSERT INTO users(username,password_hash,role,business_id,branch_id)
+  VALUES ('ci-tenant-two-user','not-used-in-test','admin',tenant_two,branch_two)
+  RETURNING id INTO user_two;
+  SELECT id INTO account_one FROM gl_accounts WHERE code='1000' AND business_id=1 LIMIT 1;
 
   -- Same catalog SKU must be valid in a different tenant.
   INSERT INTO products(sku,name,price_cents,cost_cents,business_id)
@@ -59,6 +74,40 @@ BEGIN
     INSERT INTO sales(branch_id,subtotal_cents,discount_cents,total_cents,payment_method,business_id)
     VALUES (1,100,0,100,'cash',tenant_two);
     RAISE EXCEPTION 'cross-tenant sale/branch relationship unexpectedly succeeded';
+  EXCEPTION WHEN foreign_key_violation THEN
+    NULL;
+  END;
+
+  -- A tenant-two sale cannot contain a tenant-one product.
+  INSERT INTO sales(branch_id,user_id,subtotal_cents,discount_cents,total_cents,payment_method,business_id)
+  VALUES (branch_two,user_two,100,0,100,'cash',tenant_two) RETURNING id INTO sale_two;
+  BEGIN
+    INSERT INTO sale_lines(sale_id,product_id,qty,unit_price_cents,business_id)
+    VALUES (sale_two,product_one,1,100,tenant_two);
+    RAISE EXCEPTION 'cross-tenant sale-line/product relationship unexpectedly succeeded';
+  EXCEPTION WHEN foreign_key_violation THEN
+    NULL;
+  END;
+
+  -- A tenant-two purchase order cannot contain a tenant-one product.
+  INSERT INTO purchase_orders(supplier_id,status,business_id)
+  VALUES (supplier_two,'open',tenant_two) RETURNING id INTO po_two;
+  BEGIN
+    INSERT INTO purchase_order_lines(po_id,product_id,qty,unit_cost_cents,business_id)
+    VALUES (po_two,product_one,1,50,tenant_two);
+    RAISE EXCEPTION 'cross-tenant purchase-line/product relationship unexpectedly succeeded';
+  EXCEPTION WHEN foreign_key_violation THEN
+    NULL;
+  END;
+
+  -- A tenant-two journal cannot post against a tenant-one ledger account.
+  INSERT INTO journal_entries(entry_date,description,created_by,business_id)
+  VALUES (CURRENT_DATE,'Tenant isolation CI journal',user_two,tenant_two)
+  RETURNING id INTO journal_two;
+  BEGIN
+    INSERT INTO journal_lines(journal_entry_id,account_id,debit_cents,credit_cents,business_id)
+    VALUES (journal_two,account_one,100,0,tenant_two);
+    RAISE EXCEPTION 'cross-tenant journal-line/account relationship unexpectedly succeeded';
   EXCEPTION WHEN foreign_key_violation THEN
     NULL;
   END;
