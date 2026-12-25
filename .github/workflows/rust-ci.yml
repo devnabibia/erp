@@ -83,7 +83,7 @@ jobs:
       - name: Run Rust tests
         run: cargo test --all-targets
       - name: Apply migrations to PostgreSQL 16
-        run: cargo run -- migrate
+        run: cargo run --bin erp -- migrate
       - name: Verify database tenant isolation constraints
         run: psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -f tests/tenant_isolation.sql
       - name: Verify restricted runtime database role
