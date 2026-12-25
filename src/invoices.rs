@@ -89,11 +89,11 @@ pub async fn add_payment(State(db): State<Db>, Extension(me): Extension<AuthUser
     let branch_id = branch_id.ok_or_else(|| AppError::NotFound("invoice not found".into()))?;
     crate::auth::ensure_branch_access(&mut *tx, &me, branch_id).await?;
     let paid: i64 = sqlx::query_scalar("SELECT COALESCE(SUM(amount_cents),0)::BIGINT FROM invoice_payments WHERE invoice_id=$1 AND business_id=$2")
-        .bind(id).fetch_one(&mut *tx).await?;
+        .bind(id).bind(me.business_id).fetch_one(&mut *tx).await?;
     let total: i64 = sqlx::query_scalar("SELECT total_cents FROM invoices WHERE id=$1 AND business_id=$2").bind(id).fetch_one(&mut *tx).await?;
     let credited: i64 = sqlx::query_scalar(
         "SELECT COALESCE(SUM(r.refund_cents),0)::BIGINT FROM sale_returns r JOIN invoices i ON i.sale_id=r.sale_id WHERE i.id=$1 AND i.business_id=$2")
-        .bind(id).fetch_one(&mut *tx).await?;
+        .bind(id).bind(me.business_id).fetch_one(&mut *tx).await?;
     let balance = (total - paid - credited).max(0);
     if req.amount_cents > balance { return Err(AppError::BadRequest(format!("payment exceeds outstanding balance of {balance} cents"))); }
     let cash_session_id = if req.payment_method == "cash" {
