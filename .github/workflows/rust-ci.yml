@@ -121,6 +121,9 @@ jobs:
           PLATFORM_BASE_URL: http://127.0.0.1:3001
           PLATFORM_ADMIN_USERNAME: ci-super-admin
           PLATFORM_ADMIN_PASSWORD: ci-platform-password-12345
+          ERP_BASE_URL: http://127.0.0.1:3000
+          ERP_ADMIN_USERNAME: admin
+          ERP_ADMIN_PASSWORD: ci-test-password-12345
       - name: Show platform service log if smoke test failed
         if: failure()
         run: cat /tmp/platform-ci.log || true
