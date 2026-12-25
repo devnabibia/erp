@@ -116,18 +116,18 @@ async fn health() -> &'static str { "ok" }
 async fn dashboard() -> Response {
     let mut response = Html(include_str!("../../web/platform.html")).into_response();
     let headers = response.headers_mut();
-    headers.insert(axum::http::header::CACHE_CONTROL, axum::http::HeaderValue::from_static("no-store"));
-    headers.insert(axum::http::header::CONTENT_SECURITY_POLICY, axum::http::HeaderValue::from_static(
+    headers.insert(axum::http::HeaderName::from_static("cache-control"), axum::http::HeaderValue::from_static("no-store"));
+    headers.insert(axum::http::HeaderName::from_static("content-security-policy"), axum::http::HeaderValue::from_static(
         "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; connect-src 'self'; img-src 'self' data:; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'"
     ));
-    headers.insert(axum::http::header::X_CONTENT_TYPE_OPTIONS, axum::http::HeaderValue::from_static("nosniff"));
+    headers.insert(axum::http::HeaderName::from_static("x-content-type-options"), axum::http::HeaderValue::from_static("nosniff"));
     response
 }
 
 async fn platform_js() -> Response {
     let mut response = axum::body::Body::from(include_str!("../../web/platform.js")).into_response();
     let headers = response.headers_mut();
-    headers.insert(axum::http::header::CONTENT_TYPE, axum::http::HeaderValue::from_static("text/javascript; charset=utf-8"));
+    headers.insert(axum::http::HeaderName::from_static("content-type"), axum::http::HeaderValue::from_static("text/javascript; charset=utf-8"));
     headers.insert(axum::http::header::CACHE_CONTROL, axum::http::HeaderValue::from_static("no-store"));
     headers.insert(axum::http::header::X_CONTENT_TYPE_OPTIONS, axum::http::HeaderValue::from_static("nosniff"));
     response
