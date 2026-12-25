@@ -40,9 +40,10 @@ All tenant-management endpoints require `Authorization: Bearer <PROVISIONER_OPER
 - `GET /tenants` — list up to 500 records.
 - `GET /tenants/:id` — read one record.
 - `POST /tenants/:id/transition` — audited lifecycle transition. Body: `to_state`, `note`.
+- `GET /provisioning/readiness` — operator-only boolean checklist showing whether provider configuration names are present. It never returns secret values.
 
-Allowed lifecycle transitions are explicit in the service. Marking a tenant `active` is currently an operator metadata action only; do not use it as evidence that a database or deployment has been provisioned.
+Allowed lifecycle transitions are explicit in the service. Tenant activation is deliberately blocked until a verified infrastructure provisioning workflow is implemented. The service will not let an operator mark a tenant active just by changing metadata. Reusing an idempotency request key with different tenant details is rejected.
 
 ## Deliberate Phase 1A limits
 
-This first slice is a customer registry and lifecycle ledger only. It does not yet create Supabase databases, Render services, secrets, administrator accounts, backups, or customer exports. Those adapters and their failure/retry/cleanup tests are the next milestone. Do not deploy until a separate control-plane database and private operator access are configured.
+This first slice is a customer registry and lifecycle ledger only. It does not yet create Supabase databases, Render services, secrets, administrator accounts, backups, or customer exports. Those adapters and their failure/retry/cleanup tests are the next milestone. The provider credentials above are not yet wired to create resources; setting them alone does not provision customers. Do not deploy until a separate control-plane database and private operator access are configured.
