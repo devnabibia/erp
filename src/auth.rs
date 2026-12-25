@@ -87,7 +87,7 @@ impl Role {
         let write = !get;
         let manager = matches!(self, BusinessOwner | Administrator | Manager | Admin);
         let business_admin = matches!(self, BusinessOwner | Administrator | Admin);
-        let accountant = matches!(self, BusinessOwner | Administrator | Accountant);
+        let accountant = matches!(self, BusinessOwner | Administrator | Accountant | Admin);
         let stock_operator = matches!(self, BusinessOwner | Administrator | Manager | Admin | Storekeeper);
         let sales = matches!(self, BusinessOwner | Administrator | Manager | Admin | Salesperson | Cashier);
         let viewer = self == Viewer;
