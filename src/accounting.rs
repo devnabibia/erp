@@ -83,10 +83,11 @@ pub async fn post_system_journal(
     lines: Vec<SystemJournalLine>,
 ) -> Result<()> {
     let existing: Option<i64> = sqlx::query_scalar(
-        "SELECT id FROM journal_entries WHERE source_type=$1 AND source_id=$2",
+        "SELECT id FROM journal_entries WHERE source_type=$1 AND source_id=$2 AND business_id=(SELECT business_id FROM users WHERE id=$3)",
     )
     .bind(source_type)
     .bind(source_id)
+    .bind(created_by)
     .fetch_optional(&mut **tx)
     .await?;
     if existing.is_some() {
@@ -123,9 +124,10 @@ pub async fn post_system_journal(
     .await?;
     for line in lines {
         let account_id: i64 = sqlx::query_scalar(
-            "SELECT id FROM gl_accounts WHERE code=$1 AND active=TRUE",
+            "SELECT id FROM gl_accounts WHERE code=$1 AND active=TRUE AND business_id=(SELECT business_id FROM users WHERE id=$2)",
         )
         .bind(line.account_code)
+        .bind(created_by)
         .fetch_optional(&mut **tx)
         .await?
         .ok_or_else(|| AppError::BadRequest(format!("required ledger account {} is missing or inactive", line.account_code)))?;
@@ -149,10 +151,11 @@ fn clean(value: Option<String>, max: usize) -> Option<String> {
         .filter(|s| !s.is_empty())
 }
 
-pub async fn accounts(State(db): State<Db>) -> Result<Json<Vec<Account>>> {
+pub async fn accounts(State(db): State<Db>, Extension(me): Extension<AuthUser>) -> Result<Json<Vec<Account>>> {
     let rows = sqlx::query_as::<_, Account>(
         "SELECT id,code,name,account_type,parent_id,is_system,active
-         FROM gl_accounts ORDER BY code")
+         FROM gl_accounts WHERE business_id=$1 ORDER BY code")
+        .bind(me.business_id)
         .fetch_all(&db).await?;
     Ok(Json(rows))
 }
@@ -172,10 +175,10 @@ pub async fn create_account(
     }
     let mut tx = db.begin().await?;
     let row = sqlx::query_as::<_, Account>(
-        "INSERT INTO gl_accounts(code,name,account_type,parent_id)
-         VALUES($1,$2,$3,$4)
+        "INSERT INTO gl_accounts(business_id,code,name,account_type,parent_id)
+         VALUES($1,$2,$3,$4,$5)
          RETURNING id,code,name,account_type,parent_id,is_system,active")
-        .bind(code).bind(name).bind(&req.account_type).bind(req.parent_id)
+        .bind(me.business_id).bind(code).bind(name).bind(&req.account_type).bind(req.parent_id)
         .fetch_one(&mut *tx).await?;
     audit::log(&mut tx, Some(&me), "ledger.account.create", "gl_account", Some(row.id),
         json!({"code":row.code,"name":row.name,"account_type":row.account_type})).await?;
@@ -186,6 +189,7 @@ pub async fn create_account(
 pub async fn journals(
     State(db): State<Db>,
     Query(q): Query<JournalQuery>,
+    Extension(me): Extension<AuthUser>,
 ) -> Result<Json<Vec<JournalRow>>> {
     let from = clean(q.from, 10);
     let to = clean(q.to, 10);
@@ -212,9 +216,10 @@ pub async fn journals(
          JOIN journal_lines l ON l.journal_entry_id=j.id
          WHERE ($1::text IS NULL OR j.entry_date >= $1::date)
            AND ($2::text IS NULL OR j.entry_date < $2::date)
+           AND j.business_id=$4 AND u.business_id=$4 AND l.business_id=$4
          GROUP BY j.id,u.username
          ORDER BY j.entry_date DESC,j.id DESC LIMIT $3")
-        .bind(from).bind(after).bind(q.limit.unwrap_or(200).clamp(1,500))
+        .bind(from).bind(after).bind(q.limit.unwrap_or(200).clamp(1,500)).bind(me.business_id)
         .fetch_all(&db).await?;
     Ok(Json(rows))
 }
@@ -257,8 +262,8 @@ pub async fn create_journal(
     let mut tx = db.begin().await?;
     crate::idempotency::once(&mut tx, me.id, &idem).await?;
     for line in &req.lines {
-        let active: bool = sqlx::query_scalar("SELECT active FROM gl_accounts WHERE id=$1")
-            .bind(line.account_id).fetch_optional(&mut *tx).await?
+        let active: bool = sqlx::query_scalar("SELECT active FROM gl_accounts WHERE id=$1 AND business_id=$2")
+            .bind(line.account_id).bind(me.business_id).fetch_optional(&mut *tx).await?
             .ok_or_else(|| AppError::BadRequest(format!("account {} does not exist", line.account_id)))?;
         if !active {
             return Err(AppError::BadRequest(format!("account {} is inactive", line.account_id)));
@@ -287,8 +292,8 @@ pub async fn create_journal(
                 COALESCE(SUM(l.credit_cents),0)::BIGINT AS credit_cents,j.created_at
          FROM journal_entries j JOIN users u ON u.id=j.created_by
          JOIN journal_lines l ON l.journal_entry_id=j.id
-         WHERE j.id=$1 GROUP BY j.id,u.username")
-        .bind(id).fetch_one(&mut *tx).await?;
+         WHERE j.id=$1 AND j.business_id=$2 AND u.business_id=$2 AND l.business_id=$2 GROUP BY j.id,u.username")
+        .bind(id).bind(me.business_id).fetch_one(&mut *tx).await?;
     tx.commit().await?;
     Ok(Json(row))
 }
@@ -296,6 +301,7 @@ pub async fn create_journal(
 pub async fn journal_detail(
     State(db): State<Db>,
     axum::extract::Path(id): axum::extract::Path<i64>,
+    Extension(me): Extension<AuthUser>,
 ) -> Result<Json<serde_json::Value>> {
     let entry = sqlx::query_as::<_, JournalRow>(
         "SELECT j.id,to_char(j.entry_date,'YYYY-MM-DD') AS entry_date,j.description,j.reference,
@@ -304,13 +310,13 @@ pub async fn journal_detail(
                 COALESCE(SUM(l.credit_cents),0)::BIGINT AS credit_cents,j.created_at
          FROM journal_entries j JOIN users u ON u.id=j.created_by
          JOIN journal_lines l ON l.journal_entry_id=j.id
-         WHERE j.id=$1 GROUP BY j.id,u.username")
-        .bind(id).fetch_one(&db).await?;
+         WHERE j.id=$1 AND j.business_id=$2 AND u.business_id=$2 AND l.business_id=$2 GROUP BY j.id,u.username")
+        .bind(id).bind(me.business_id).fetch_one(&db).await?;
     let lines: Vec<serde_json::Value> = sqlx::query_as::<_, (i64,i64,String,String,Option<String>,i64,i64)>(
         "SELECT l.id,l.account_id,a.code,a.name,l.description,l.debit_cents,l.credit_cents
          FROM journal_lines l JOIN gl_accounts a ON a.id=l.account_id
-         WHERE l.journal_entry_id=$1 ORDER BY l.id")
-        .bind(id).fetch_all(&db).await?
+         WHERE l.journal_entry_id=$1 AND l.business_id=$2 AND a.business_id=$2 ORDER BY l.id")
+        .bind(id).bind(me.business_id).fetch_all(&db).await?
         .into_iter().map(|(id,account_id,code,account_name,description,debit_cents,credit_cents)| {
             json!({"id":id,"account_id":account_id,"account_code":code,"account_name":account_name,
                    "description":description,"debit_cents":debit_cents,"credit_cents":credit_cents})
@@ -318,15 +324,17 @@ pub async fn journal_detail(
     Ok(Json(json!({"entry":entry,"lines":lines})))
 }
 
-pub async fn trial_balance(State(db): State<Db>) -> Result<Json<Vec<serde_json::Value>>> {
+pub async fn trial_balance(State(db): State<Db>, Extension(me): Extension<AuthUser>) -> Result<Json<Vec<serde_json::Value>>> {
     let rows: Vec<(i64,String,String,String,i64,i64)> = sqlx::query_as(
         "SELECT a.id,a.code,a.name,a.account_type,
                 COALESCE(SUM(l.debit_cents),0)::BIGINT AS debits,
                 COALESCE(SUM(l.credit_cents),0)::BIGINT AS credits
          FROM gl_accounts a
          LEFT JOIN journal_lines l ON l.account_id=a.id
-         LEFT JOIN journal_entries j ON j.id=l.journal_entry_id AND j.status='posted'
+         LEFT JOIN journal_entries j ON j.id=l.journal_entry_id AND j.status='posted' AND j.business_id=$1
+         WHERE a.business_id=$1
          GROUP BY a.id ORDER BY a.code")
+        .bind(me.business_id)
         .fetch_all(&db).await?;
     let result: Vec<_> = rows.into_iter().map(|(id,code,name,account_type,debits,credits)| {
         let balance = match account_type.as_str() {
@@ -364,6 +372,7 @@ fn statement_date(value: Option<String>, fallback: String) -> Result<String> {
 pub async fn balance_sheet(
     State(db): State<Db>,
     Query(q): Query<BalanceSheetQuery>,
+    Extension(me): Extension<AuthUser>,
 ) -> Result<Json<serde_json::Value>> {
     let today: String = sqlx::query_scalar(
         "SELECT to_char((now() AT TIME ZONE 'UTC')::date,'YYYY-MM-DD')",
@@ -378,10 +387,11 @@ pub async fn balance_sheet(
              SELECT l.account_id,l.debit_cents,l.credit_cents
              FROM journal_lines l
              JOIN journal_entries j ON j.id=l.journal_entry_id
-             WHERE j.status='posted' AND j.entry_date <= $1::date
-         ) l ON l.account_id=a.id
+             WHERE j.status='posted' AND j.entry_date <= $1::date AND j.business_id=$2 AND l.business_id=$2
+         ) l ON l.account_id=a.id AND l.business_id=a.business_id
+         WHERE a.business_id=$2
          GROUP BY a.id ORDER BY a.code",
-    ).bind(&as_of).fetch_all(&db).await?;
+    ).bind(&as_of).bind(me.business_id).fetch_all(&db).await?;
 
     let mut assets = Vec::new();
     let mut liabilities = Vec::new();
@@ -430,6 +440,7 @@ pub async fn balance_sheet(
 pub async fn income_statement(
     State(db): State<Db>,
     Query(q): Query<IncomeStatementQuery>,
+    Extension(me): Extension<AuthUser>,
 ) -> Result<Json<serde_json::Value>> {
     let (default_from,default_to):(String,String) = sqlx::query_as(
         "SELECT to_char(date_trunc('month',now() AT TIME ZONE 'UTC')::date,'YYYY-MM-DD'),
@@ -449,11 +460,11 @@ pub async fn income_statement(
              SELECT l.account_id,l.debit_cents,l.credit_cents
              FROM journal_lines l
              JOIN journal_entries j ON j.id=l.journal_entry_id
-             WHERE j.status='posted' AND j.entry_date >= $1::date AND j.entry_date < ($2::date + 1)
-         ) l ON l.account_id=a.id
-         WHERE a.account_type IN ('income','expense')
+             WHERE j.status='posted' AND j.entry_date >= $1::date AND j.entry_date < ($2::date + 1) AND j.business_id=$3 AND l.business_id=$3
+         ) l ON l.account_id=a.id AND l.business_id=a.business_id
+         WHERE a.business_id=$3 AND a.account_type IN ('income','expense')
          GROUP BY a.id ORDER BY a.account_type,a.code",
-    ).bind(&from).bind(&to).fetch_all(&db).await?;
+    ).bind(&from).bind(&to).bind(me.business_id).fetch_all(&db).await?;
     let mut income = Vec::new();
     let mut expenses = Vec::new();
     let mut revenue_cents = 0_i64;
