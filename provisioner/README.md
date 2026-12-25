@@ -21,11 +21,21 @@ CONTROL_DATABASE_URL=postgres://... PROVISIONER_OPERATOR_KEY=... cargo run --rel
 
 The service applies its own SQLx migrations to its dedicated control-plane database. The ERP database is not touched.
 
+## Render configuration
+
+The repository root contains `render.yaml` for a separate free-tier service in Singapore. It deliberately disables automatic deployment and requires two manually supplied secrets:
+
+- `CONTROL_DATABASE_URL`: connection string for a dedicated control-plane PostgreSQL database.
+- `PROVISIONER_OPERATOR_KEY`: random secret of at least 32 characters.
+
+Do not use the existing `nabibia-one` ERP database URL here. Create a separate Supabase project/database first, then configure these values in the new Render service. The `/ready` health check verifies database connectivity; `/health` only verifies process liveness.
+
 ## Initial API
 
-All endpoints, including tenant metadata, require `Authorization: Bearer <PROVISIONER_OPERATOR_KEY>`.
+All tenant-management endpoints require `Authorization: Bearer <PROVISIONER_OPERATOR_KEY>`.
 
 - `GET /health` — process liveness.
+- `GET /ready` — database readiness.
 - `POST /tenants` — reserve a customer record. Body: `business_name`, `slug`, `request_key` (unique idempotency key of at least 16 characters), optional `plan_code`. Repeating the same request key returns the existing record.
 - `GET /tenants` — list up to 500 records.
 - `GET /tenants/:id` — read one record.
@@ -35,4 +45,4 @@ Allowed lifecycle transitions are explicit in the service. Marking a tenant `act
 
 ## Deliberate Phase 1A limits
 
-This first slice is a customer registry and lifecycle ledger only. It does not yet create Supabase databases, Render services, secrets, administrator setup links, backups, or customer exports. Those adapters and their failure/retry/cleanup tests are the next milestone. Do not deploy this until a separate control-plane database and private operator access are configured.
+This first slice is a customer registry and lifecycle ledger only. It does not yet create Supabase databases, Render services, secrets, administrator accounts, backups, or customer exports. Those adapters and their failure/retry/cleanup tests are the next milestone. Do not deploy until a separate control-plane database and private operator access are configured.
