@@ -628,6 +628,7 @@ pub async fn activate_user(
     let mut tx = db.begin().await?;
     let n = sqlx::query("UPDATE users SET active=TRUE WHERE id=$1 AND business_id=$2")
         .bind(id)
+        .bind(me.business_id)
         .execute(&mut *tx)
         .await?
         .rows_affected();
@@ -655,8 +656,9 @@ pub(crate) fn verify(phash: &str, pw: &str) -> bool {
 
 /// Sets a new password and ends every session of that user. Returns rows affected.
 async fn set_password(db: &Db, id: i64, pw: &str, actor: &AuthUser, action: &str) -> Result<u64> {
-    let Some(uname): Option<String> = sqlx::query_scalar("SELECT username FROM users WHERE id=$1")
+    let Some(uname): Option<String> = sqlx::query_scalar("SELECT username FROM users WHERE id=$1 AND business_id=$2")
         .bind(id)
+        .bind(actor.business_id)
         .fetch_optional(db)
         .await?
     else {
@@ -675,11 +677,11 @@ async fn set_password(db: &Db, id: i64, pw: &str, actor: &AuthUser, action: &str
         .execute(&mut *tx)
         .await?
         .rows_affected();
-    sqlx::query("DELETE FROM sessions WHERE user_id=$1")
-        .bind(id)
-        .execute(&mut *tx)
-        .await?;
     if n > 0 {
+        sqlx::query("DELETE FROM sessions WHERE user_id=$1")
+            .bind(id)
+            .execute(&mut *tx)
+            .await?;
         audit::log(
             &mut tx,
             Some(actor),
