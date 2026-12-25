@@ -118,6 +118,7 @@ pub async fn checkout(
     let branch_active: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM branches WHERE id=$1 AND active)")
         .bind(branch_id).fetch_one(&mut *tx).await?;
     if !branch_active { return Err(AppError::BadRequest("branch does not exist or is inactive".into())); }
+    crate::auth::ensure_branch_access(&mut *tx, &user, branch_id).await?;
     // Link the sale to the cashier's open till (shared lock: closing the till waits for us).
     let session_id = crate::till::open_session_id_shared(&mut tx, user.id).await?;
     if session_id.is_none() && crate::till::required() {
