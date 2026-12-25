@@ -1,5 +1,5 @@
-use crate::{auth, db::Db, error::{AppError, Result}};
-use axum::{extract::State, Json};
+use crate::{auth, auth::AuthUser, db::Db, error::{AppError, Result}};
+use axum::{extract::State, Extension, Json};
 use argon2::password_hash::rand_core::{OsRng, RngCore};
 use serde::Deserialize;
 use serde_json::{json, Value};
@@ -50,5 +50,12 @@ pub async fn reset(State(db): State<Db>, Json(b): Json<ResetBody>) -> Result<Jso
     sqlx::query("DELETE FROM sessions WHERE user_id=$1").bind(uid).execute(&mut *tx).await?;
     sqlx::query("UPDATE password_reset_tokens SET used_at=now() WHERE user_id=$1 AND used_at IS NULL").bind(uid).execute(&mut *tx).await?;
     tx.commit().await?;
+    Ok(Json(json!({"ok":true})))
+}
+
+pub async fn set_email(State(db): State<Db>, Extension(me): Extension<AuthUser>, Json(b): Json<EmailBody>) -> Result<Json<Value>> {
+    let email=b.email.trim().to_lowercase();
+    if !valid_email(&email) { return Err(AppError::BadRequest("Enter a valid email address".into())); }
+    sqlx::query("UPDATE users SET email=$1 WHERE id=$2").bind(email).bind(me.id).execute(&db).await?;
     Ok(Json(json!({"ok":true})))
 }
