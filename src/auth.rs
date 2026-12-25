@@ -490,26 +490,87 @@ pub struct SetBranch {
     branch_id: Option<i64>,
 }
 
-/// Restricts a cashier's sales to one branch; null removes the restriction.
+#[derive(Deserialize)]
+pub struct SetBranches {
+    branch_ids: Vec<i64>,
+}
+
+/// Replace the branch assignments atomically. The legacy users.branch_id column
+/// mirrors the first assignment so older clients remain compatible.
+async fn assign_branches(
+    db: &Db,
+    me: &AuthUser,
+    user_id: i64,
+    mut branch_ids: Vec<i64>,
+) -> Result<serde_json::Value> {
+    if branch_ids.len() > 100 {
+        return Err(AppError::BadRequest("a user may be assigned to at most 100 branches".into()));
+    }
+    branch_ids.sort_unstable();
+    branch_ids.dedup();
+    let mut tx = db.begin().await?;
+    let exists: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM users WHERE id=$1)")
+        .bind(user_id).fetch_one(&mut *tx).await?;
+    if !exists {
+        return Err(AppError::NotFound("user not found".into()));
+    }
+    if !branch_ids.is_empty() {
+        let active_count: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM branches WHERE active AND id = ANY($1)"
+        ).bind(&branch_ids).fetch_one(&mut *tx).await?;
+        if active_count != branch_ids.len() as i64 {
+            return Err(AppError::BadRequest("one or more branches do not exist or are inactive".into()));
+        }
+    }
+    sqlx::query("DELETE FROM user_branch_memberships WHERE user_id=$1")
+        .bind(user_id).execute(&mut *tx).await?;
+    for branch_id in &branch_ids {
+        sqlx::query("INSERT INTO user_branch_memberships(user_id,branch_id) VALUES($1,$2)")
+            .bind(user_id).bind(branch_id).execute(&mut *tx).await?;
+    }
+    let primary = branch_ids.first().copied();
+    sqlx::query("UPDATE users SET branch_id=$1 WHERE id=$2")
+        .bind(primary).bind(user_id).execute(&mut *tx).await?;
+    audit::log(&mut tx, Some(me), "user.branches", "user", Some(user_id),
+        serde_json::json!({"branch_ids": branch_ids, "legacy_primary_branch_id": primary})).await?;
+    tx.commit().await?;
+    Ok(serde_json::json!({"id": user_id, "branch_ids": branch_ids, "branch_id": primary}))
+}
+
+/// Legacy single-branch endpoint retained for older clients.
 pub async fn set_branch(
     State(db): State<Db>,
     Extension(me): Extension<AuthUser>,
     Path(id): Path<i64>,
     Json(b): Json<SetBranch>,
 ) -> Result<Json<serde_json::Value>> {
-    let mut tx = db.begin().await?;
-    let n = sqlx::query("UPDATE users SET branch_id=$1 WHERE id=$2")
-        .bind(b.branch_id)
-        .bind(id)
-        .execute(&mut *tx)
-        .await?
-        .rows_affected();
-    if n == 0 {
+    let ids = b.branch_id.into_iter().collect();
+    Ok(Json(assign_branches(&db, &me, id, ids).await?))
+}
+
+/// Multi-branch assignment endpoint used by the user-management interface.
+pub async fn set_branches(
+    State(db): State<Db>,
+    Extension(me): Extension<AuthUser>,
+    Path(id): Path<i64>,
+    Json(b): Json<SetBranches>,
+) -> Result<Json<serde_json::Value>> {
+    Ok(Json(assign_branches(&db, &me, id, b.branch_ids).await?))
+}
+
+pub async fn get_branches(
+    State(db): State<Db>,
+    Path(id): Path<i64>,
+) -> Result<Json<serde_json::Value>> {
+    let exists: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM users WHERE id=$1)")
+        .bind(id).fetch_one(&db).await?;
+    if !exists {
         return Err(AppError::NotFound("user not found".into()));
     }
-    audit::log(&mut tx, Some(&me), "user.branch", "user", Some(id), serde_json::json!({"branch_id": b.branch_id})).await?;
-    tx.commit().await?;
-    Ok(Json(serde_json::json!({ "id": id, "branch_id": b.branch_id })))
+    let branch_ids: Vec<i64> = sqlx::query_scalar(
+        "SELECT branch_id FROM user_branch_memberships WHERE user_id=$1 ORDER BY branch_id"
+    ).bind(id).fetch_all(&db).await?;
+    Ok(Json(serde_json::json!({"id": id, "branch_ids": branch_ids})))
 }
 
 pub async fn deactivate_user(
