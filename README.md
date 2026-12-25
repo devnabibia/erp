@@ -16,7 +16,7 @@ Configure `APP_DATABASE_URL` for the restricted runtime role, `DATABASE_URL` (or
 
 Open http://localhost:3000 for the web UI (embedded in the binary from `web/index.html`, no separate frontend build step). The interface includes Overview, POS, Transactions, Stock, Branches, Purchasing, Returns, Till, Shifts, Expenses, Invoices, Supplier Bills, Contacts, Reports, Users, Audit and Account. Tabs and actions depend on the signed-in role.
 
-Cashiers can sell, manage their own shifts and tills, and review their own receipts. Managers can manage catalogue, purchasing, stock, branches, expenses, invoices, supplier bills and reports. Admins can manage users, MFA resets and audit history.
+Cashiers can sell, manage their own shifts and tills, and review their own receipts. Managers can manage catalogue, purchasing, stock, branches, expenses, invoices, supplier bills and reports. Admins can manage users, password resets and audit history.
 
 Money is integer cents everywhere. Stock is an append-only ledger (`stock_movements`);
 on-hand = SUM(qty). Purchases, sales, returns and adjustments all write to it, inside transactions. Checkout snapshots each line's unit cost; returns reverse revenue/payment and COGS using that snapshot. Receiving a purchase order debits inventory and credits Goods received not invoiced (2050); the supplier bill moves that amount to accounts payable. Stock cost is a weighted average across branches. A return on a credit sale pays back anything paid beyond what is still owed (`refund_method`, default: the latest payment's method). Negative stock adjustments post inventory shrinkage expense; positive adjustments post inventory gains. Historical sale costs migrated from current product costs are estimates because original checkout costs were not retained.
@@ -162,3 +162,10 @@ The general ledger provides a starter chart of accounts and immutable, balanced 
 The starter accounts include cash, bank, receivables, inventory, payables, owner equity, sales revenue, other income, cost of goods sold and operating expenses. They are templates, not a substitute for reviewing a business's actual chart of accounts.
 
 Automatic posting currently covers sales (including cost of goods sold using the product's recorded unit cost), operating expenses, supplier bills and supplier-bill payments, and customer-invoice payments. Credit sales debit receivables; cash sales debit cash; card/mobile sales debit bank. Supplier-bill creation recognizes inventory and accounts payable; payments reduce the payable. Each operational posting is atomic with its source record and protected by a unique source identity. The balance sheet and income statement are management reports built from posted journals. Current earnings are shown separately in equity until a formal year-end close is implemented. Opening balances, full purchase/stock valuation policies, tax treatment, bank reconciliation, period close and statutory financial statement validation remain outstanding.
+
+
+## Email password recovery
+
+Users add a recovery email in **Account**. The sign-in page offers **Forgot password?** and sends a one-time reset link through Resend. Links expire after 30 minutes and are invalidated after use; completing a reset ends all active sessions for that user.
+
+Configure `RESEND_API_KEY`, `RESEND_FROM_EMAIL=no-reply@nabibia.co.ke`, and `APP_BASE_URL` on the API service. Verify `nabibia.co.ke` in Resend before sending. The deployment start script runs pending database migrations before starting the API.
