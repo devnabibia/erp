@@ -32,7 +32,7 @@ pub async fn summary(
             SELECT p.id, p.cost_cents, p.reorder_level,
                    COALESCE(SUM(m.qty),0)::BIGINT AS on_hand
             FROM products p
-            LEFT JOIN stock_movements m ON m.product_id=p.id
+            LEFT JOIN stock_balances m ON m.product_id=p.id
             WHERE p.active
             GROUP BY p.id
         ),
@@ -97,7 +97,7 @@ pub async fn summary(
                     SELECT p.id, p.sku, p.name, p.reorder_level,
                            COALESCE(SUM(m.qty),0)::BIGINT AS on_hand
                     FROM products p
-                    LEFT JOIN stock_movements m
+                    LEFT JOIN stock_balances m
                       ON m.product_id=p.id
                      AND (
                         (SELECT id FROM selected_branch) IS NULL
@@ -183,6 +183,15 @@ async fn resolve(db: &Db, q: &RangeQ) -> Result<(String, String, String)> {
     }
     if from > to {
         return Err(AppError::BadRequest("'from' must not be after 'to'".into()));
+    }
+    // Bounded so that one export cannot load years of sales into memory.
+    let days: i32 = sqlx::query_scalar("SELECT $1::date - $2::date")
+        .bind(&to)
+        .bind(&from)
+        .fetch_one(db)
+        .await?;
+    if days > 366 {
+        return Err(AppError::BadRequest("choose a range of at most one year".into()));
     }
     let after: String = sqlx::query_scalar("SELECT to_char($1::date + 1, 'YYYY-MM-DD')")
         .bind(&to)
@@ -311,7 +320,7 @@ pub async fn inventory_csv(State(db): State<Db>, Query(q): Query<RangeQ>) -> Res
     if let Some(id)=q.branch_id { let ok: bool=sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM branches WHERE id=$1 AND active)").bind(id).fetch_one(&db).await?; if !ok { return Err(AppError::BadRequest("branch does not exist or is inactive".into())); } }
     let rows: Vec<(String, String, String, i64, i64, i64, i64)> = sqlx::query_as(
         "SELECT p.sku, p.name, COALESCE(p.barcode,''), COALESCE(SUM(m.qty),0)::BIGINT, p.reorder_level, p.cost_cents, p.price_cents \
-         FROM products p LEFT JOIN stock_movements m ON m.product_id = p.id AND ($1::BIGINT IS NULL OR m.branch_id=$1) WHERE p.active GROUP BY p.id ORDER BY p.name")
+         FROM products p LEFT JOIN stock_balances m ON m.product_id = p.id AND ($1::BIGINT IS NULL OR m.branch_id=$1) WHERE p.active GROUP BY p.id ORDER BY p.name")
         .bind(q.branch_id).fetch_all(&db).await?;
     let mut out =
         String::from("sku,name,barcode,on_hand,reorder_level,unit_cost,unit_price,stock_value\n");

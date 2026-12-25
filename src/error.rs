@@ -12,7 +12,7 @@ pub enum AppError {
     Unauthorized,
     Forbidden,
     TooMany(u64),
-    MfaSetup,
+    Busy,
     Db(sqlx::Error),
 }
 
@@ -21,6 +21,9 @@ pub type Result<T> = std::result::Result<T, AppError>;
 impl From<sqlx::Error> for AppError {
     fn from(e: sqlx::Error) -> Self {
         match e {
+            sqlx::Error::PoolTimedOut => AppError::Busy,
+            // statement_timeout cancelled the query.
+            sqlx::Error::Database(ref d) if d.code().as_deref() == Some("57014") => AppError::Busy,
             sqlx::Error::RowNotFound => AppError::NotFound("not found".into()),
             sqlx::Error::Database(ref d) if d.is_unique_violation() => {
                 AppError::Conflict("duplicate value".into())
@@ -55,8 +58,13 @@ impl IntoResponse for AppError {
             )
                 .into_response();
         }
-        if let AppError::MfaSetup = self {
-            return (StatusCode::FORBIDDEN, Json(json!({ "error": "two-factor authentication must be set up first (Account tab)", "mfa_setup_required": true }))).into_response();
+        if let AppError::Busy = self {
+            return (
+                StatusCode::SERVICE_UNAVAILABLE,
+                [(axum::http::header::RETRY_AFTER, "2")],
+                Json(json!({ "error": "the server is busy, please try again" })),
+            )
+                .into_response();
         }
         let (status, msg) = match self {
             AppError::NotFound(m) => (StatusCode::NOT_FOUND, m),
@@ -64,7 +72,7 @@ impl IntoResponse for AppError {
             AppError::Conflict(m) => (StatusCode::CONFLICT, m),
             AppError::Unauthorized => (StatusCode::UNAUTHORIZED, "authentication required".into()),
             AppError::Forbidden => (StatusCode::FORBIDDEN, "insufficient role".into()),
-            AppError::TooMany(_) | AppError::MfaSetup => unreachable!(),
+            AppError::TooMany(_) | AppError::Busy => unreachable!(),
             AppError::Db(e) => {
                 eprintln!("db error: {e}");
                 (StatusCode::INTERNAL_SERVER_ERROR, "internal error".into())

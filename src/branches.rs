@@ -61,7 +61,7 @@ pub async fn stock(State(db): State<Db>, Path(id): Path<i64>) -> Result<Json<Vec
     if !exists { return Err(AppError::NotFound("branch not found".into())); }
     let rows = sqlx::query_as::<_, BranchStock>(
         "SELECT p.id AS product_id,p.sku,p.name,p.reorder_level,COALESCE(SUM(m.qty),0)::BIGINT AS on_hand
-         FROM products p LEFT JOIN stock_movements m ON m.product_id=p.id AND m.branch_id=$1
+         FROM products p LEFT JOIN stock_balances m ON m.product_id=p.id AND m.branch_id=$1
          WHERE p.active GROUP BY p.id ORDER BY p.name"
     ).bind(id).fetch_all(&db).await?;
     Ok(Json(rows))
@@ -84,22 +84,24 @@ pub struct TransferResult {
     created_at: String,
 }
 pub async fn transfer(
-    State(db): State<Db>, Extension(me): Extension<AuthUser>, Json(req): Json<TransferRequest>
+    State(db): State<Db>, Extension(me): Extension<AuthUser>, idem: crate::idempotency::Key, Json(req): Json<TransferRequest>
 ) -> Result<Json<TransferResult>> {
     if req.from_branch_id == req.to_branch_id {
         return Err(AppError::BadRequest("choose two different branches".into()));
     }
     if req.qty <= 0 { return Err(AppError::BadRequest("transfer quantity must be greater than zero".into())); }
+    crate::masters::check_len("note", req.note.as_deref(), 500)?;
     let mut tx = db.begin().await?;
+    crate::idempotency::once(&mut tx, me.id, &idem).await?;
     let branches: i64 = sqlx::query_scalar(
         "SELECT COUNT(*) FROM branches WHERE id = ANY($1) AND active"
-    ).bind(&vec![req.from_branch_id, req.to_branch_id]).fetch_one(&mut *tx).await?;
+    ).bind(vec![req.from_branch_id, req.to_branch_id]).fetch_one(&mut *tx).await?;
     if branches != 2 { return Err(AppError::BadRequest("both branches must exist and be active".into())); }
     sqlx::query("SELECT id FROM products WHERE id=$1 AND active FOR UPDATE")
         .bind(req.product_id).fetch_optional(&mut *tx).await?
         .ok_or_else(|| AppError::NotFound("product not found".into()))?;
     let on_hand: i64 = sqlx::query_scalar(
-        "SELECT COALESCE(SUM(qty),0)::BIGINT FROM stock_movements WHERE product_id=$1 AND branch_id=$2"
+        "SELECT COALESCE((SELECT qty FROM stock_balances WHERE product_id=$1 AND branch_id=$2),0)"
     ).bind(req.product_id).bind(req.from_branch_id).fetch_one(&mut *tx).await?;
     if on_hand < req.qty {
         return Err(AppError::Conflict(format!("not enough stock at source branch (available: {on_hand})")));

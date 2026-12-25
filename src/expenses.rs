@@ -27,7 +27,7 @@ fn clean(v: Option<String>, max: usize) -> Option<String> {
 }
 fn date_ok(s: &str) -> bool { crate::reports::valid_date(s) }
 
-pub async fn create(State(db): State<Db>, Extension(u): Extension<AuthUser>, Json(b): Json<NewExpense>) -> Result<Json<Expense>> {
+pub async fn create(State(db): State<Db>, Extension(u): Extension<AuthUser>, idem: crate::idempotency::Key, Json(b): Json<NewExpense>) -> Result<Json<Expense>> {
     let category = b.category.trim();
     let description = b.description.trim();
     if category.is_empty() || category.chars().count() > 80 { return Err(AppError::BadRequest("category must be 1–80 characters".into())); }
@@ -38,12 +38,12 @@ pub async fn create(State(db): State<Db>, Extension(u): Extension<AuthUser>, Jso
     }
     let reference = clean(b.reference, 120);
     let mut tx = db.begin().await?;
+    crate::idempotency::once(&mut tx, u.id, &idem).await?;
     let cash_session_id = if b.payment_method == "cash" {
-        Some(crate::till::open_session_id_shared(&mut *tx, u.id).await?
+        Some(crate::till::open_session_id_shared(&mut tx, u.id).await?
             .ok_or_else(|| AppError::Conflict("open a till before recording a cash expense".into()))?)
     } else { None };
-    let e = sqlx::query_as::<_, Expense>(&format!(
-        "INSERT INTO business_expenses(user_id,category,description,amount_cents,payment_method,reference)          VALUES($1,$2,$3,$4,$5,$6) RETURNING id,user_id,(SELECT username FROM users WHERE id=$1) AS username,category,description,amount_cents,payment_method,reference,created_at"))
+    let e = sqlx::query_as::<_, Expense>("INSERT INTO business_expenses(user_id,category,description,amount_cents,payment_method,reference)          VALUES($1,$2,$3,$4,$5,$6) RETURNING id,user_id,(SELECT username FROM users WHERE id=$1) AS username,category,description,amount_cents,payment_method,reference,created_at")
         .bind(u.id).bind(category).bind(description).bind(b.amount_cents).bind(&b.payment_method).bind(&reference)
         .fetch_one(&mut *tx).await?;
     if let Some(session_id) = cash_session_id {

@@ -100,6 +100,24 @@ pub async fn headers(req: Request, next: Next) -> Response {
 
 /// The caller's IP. X-Real-IP is only believed when TRUST_PROXY=1 (the proxy must overwrite it, see deploy/ configs).
 pub fn client_ip(h: &HeaderMap, peer: SocketAddr) -> String {
+    // For hosts whose proxy appends to X-Forwarded-For instead of setting X-Real-IP: the address
+    // added by the outermost trusted proxy is N-th from the right; anything left of it is client-supplied.
+    let hops: usize = std::env::var("TRUSTED_PROXY_HOPS").ok().and_then(|v| v.parse().ok()).unwrap_or(0);
+    if hops > 0 {
+        let chain: Vec<&str> = h
+            .get_all("x-forwarded-for")
+            .iter()
+            .filter_map(|v| v.to_str().ok())
+            .flat_map(|v| v.split(','))
+            .collect();
+        if let Some(ip) = chain
+            .len()
+            .checked_sub(hops)
+            .and_then(|i| chain[i].trim().parse::<IpAddr>().ok())
+        {
+            return ip.to_string();
+        }
+    }
     if trust_proxy() {
         if let Some(ip) = h
             .get("x-real-ip")
@@ -188,6 +206,21 @@ pub async fn record_success(db: &Db, ip: &str, user: &str) -> Result<()> {
         .execute(db)
         .await?;
     Ok(())
+}
+
+/// Counts an event under `key` in the current window and says whether it is still within `max`.
+pub async fn allow(db: &Db, key: &str, max: i32) -> Result<bool> {
+    let n: i32 = sqlx::query_scalar(
+        "INSERT INTO login_throttle AS t (key, fails) VALUES ($1, 1) ON CONFLICT (key) DO UPDATE SET \
+         fails = CASE WHEN t.since <= now() - make_interval(secs => $2) THEN 1 ELSE LEAST(t.fails + 1, 1000000) END, \
+         since = CASE WHEN t.since <= now() - make_interval(secs => $2) THEN now() ELSE t.since END \
+         RETURNING fails",
+    )
+    .bind(key)
+    .bind(WINDOW_SECS as f64)
+    .fetch_one(db)
+    .await?;
+    Ok(n <= max)
 }
 
 /// Drops counters that no longer affect anything.

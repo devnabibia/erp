@@ -12,7 +12,7 @@ Nabibia One is a shop-management system built with Rust, Axum, SQLx and PostgreS
 
     APP_DATABASE_URL=postgres://erp_app:pass@host/db BIND=127.0.0.1:8080 cargo run
 
-Configure `APP_DATABASE_URL` for the restricted runtime role, `DATABASE_URL` (or `MIGRATE_DATABASE_URL`) for the schema-owner migration command, and `BIND` for the listen address. `DB_MAX_CONNECTIONS` (default 1) sets the database pool size. For local development, the app falls back to `DATABASE_URL` if `APP_DATABASE_URL` is not set. Migrations are explicit: run `erp migrate` as the schema owner before starting a release; the server does not migrate on startup. Use the stable Rust toolchain; CI verifies formatting, compilation, tests, PostgreSQL migrations and the production image.
+Configure `APP_DATABASE_URL` for the restricted runtime role, `DATABASE_URL` (or `MIGRATE_DATABASE_URL`) for the schema-owner migration command, and `BIND` for the listen address. `DB_MAX_CONNECTIONS` (default 10) sets the database pool size. For local development, the app falls back to `DATABASE_URL` if `APP_DATABASE_URL` is not set. Migrations are explicit: run `erp migrate` as the schema owner before starting a release; the server does not migrate on startup. Use the stable Rust toolchain; CI verifies formatting, compilation, tests, PostgreSQL migrations and the production image.
 
 Open http://localhost:3000 for the web UI (embedded in the binary from `web/index.html`, no separate frontend build step). The interface includes Overview, POS, Transactions, Stock, Branches, Purchasing, Returns, Till, Shifts, Expenses, Invoices, Supplier Bills, Contacts, Reports, Users, Audit and Account. Tabs and actions depend on the signed-in role.
 
@@ -36,6 +36,32 @@ on-hand = SUM(qty). Purchases, sales, returns and adjustments all write to it, i
 | Supplier bills | `POST/GET /supplier-bills`, `GET /supplier-bills/:id`, `POST /supplier-bills/:id/payments` (manager) |
 | Audit (admin) | `GET /audit?from=&to=&action=&entity=&username=&before=&limit=` (newest first; paged with `next_before`) |
 | Reports (manager) | `GET /reports/summary`, `GET /reports/range?from=&to=&branch_id=`, `GET /reports/export/sales.csv?from=&to=&branch_id=`, `GET /reports/export/inventory.csv?branch_id=` |
+
+## Capacity
+
+For 1,000 or more simultaneous clients:
+
+- Set `DB_MAX_CONNECTIONS` to about 20-30, and keep instances x pool size within the database's connection limit.
+- Behind a reverse proxy, set `TRUST_PROXY=1` and have the proxy overwrite `X-Real-IP`. Otherwise all users share one
+  address, and a few wrong passwords block everyone.
+- Raise file-descriptor and proxy connection limits (see `deploy/`).
+- Retries are safe when the request carries the same `Idempotency-Key` header (the web UI does this).
+- When overloaded the server answers `503` with `Retry-After`. After a `503` on a sale or payment, check whether it was
+  recorded before sending it again.
+- Measure with `tests/load.py` against a throwaway database.
+
+Settings: `MAX_IN_FLIGHT`, `REQUEST_TIMEOUT_SECS`, `HASH_CONCURRENCY`, `REPORT_CONCURRENCY` (see `deploy/erp.env.example`).
+
+## Database
+
+```sh
+erp migrate   # creates or updates tables, then sets the app role's permissions (needs APP_DATABASE_URL)
+erp check     # says what is wrong, if anything
+DATABASE_URL=<owner url> ./scripts/backup.sh   # backup with checksum (needs pg_dump)
+```
+
+First time only, create the restricted app role as the database owner:
+`CREATE ROLE erp_app LOGIN PASSWORD 'choose-a-long-one';`
 
 ## Auth and roles
 

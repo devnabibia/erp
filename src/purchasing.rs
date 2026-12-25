@@ -86,6 +86,9 @@ pub async fn create(
             "a purchase order needs at least one line".into(),
         ));
     }
+    if req.lines.len() > 200 {
+        return Err(AppError::BadRequest("a purchase order can have at most 200 lines".into()));
+    }
     if req
         .lines
         .iter()
@@ -152,9 +155,13 @@ pub async fn receive(
     State(db): State<Db>,
     Extension(me): Extension<AuthUser>,
     Path(id): Path<i64>,
-    Json(req): Json<ReceiveRequest>,
+    idem: crate::idempotency::Key, Json(req): Json<ReceiveRequest>,
 ) -> Result<Json<PoDetail>> {
+    if req.lines.as_ref().is_some_and(|l| l.len() > 200) {
+        return Err(AppError::BadRequest("a receipt can have at most 200 lines".into()));
+    }
     let mut tx = db.begin().await?;
+    crate::idempotency::once(&mut tx, me.id, &idem).await?;
     let branch_id = req.branch_id.unwrap_or(1);
     let branch_active: bool = sqlx::query_scalar(
         "SELECT EXISTS(SELECT 1 FROM branches WHERE id=$1 AND active)"

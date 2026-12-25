@@ -87,13 +87,14 @@ pub async fn detail(State(db):State<Db>,Path(id):Path<i64>)->Result<Json<serde_j
     Ok(Json(json!({"bill":bill,"payments":payments})))
 }
 
-pub async fn add_payment(State(db):State<Db>,Extension(me):Extension<AuthUser>,Path(id):Path<i64>,Json(req):Json<NewPayment>)->Result<Json<BillRow>>{
+pub async fn add_payment(State(db):State<Db>,Extension(me):Extension<AuthUser>,Path(id):Path<i64>,idem: crate::idempotency::Key, Json(req):Json<NewPayment>)->Result<Json<BillRow>>{
     if req.amount_cents<=0{return Err(AppError::BadRequest("amount_cents must be greater than zero".into()));}
     if !["cash","card","mobile","bank"].contains(&req.payment_method.as_str()){
         return Err(AppError::BadRequest("payment_method must be cash, card, mobile or bank".into()));
     }
     let reference=req.reference.map(|s|s.trim().chars().take(120).collect::<String>()).filter(|s|!s.is_empty());
     let mut tx=db.begin().await?;
+    crate::idempotency::once(&mut tx, me.id, &idem).await?;
     let locked:Option<i64>=sqlx::query_scalar("SELECT id FROM supplier_bills WHERE id=$1 FOR UPDATE")
         .bind(id).fetch_optional(&mut *tx).await?;
     if locked.is_none(){return Err(AppError::NotFound("supplier bill not found".into()));}
@@ -103,7 +104,7 @@ pub async fn add_payment(State(db):State<Db>,Extension(me):Extension<AuthUser>,P
     let balance=total-paid;
     if req.amount_cents>balance{return Err(AppError::BadRequest(format!("payment exceeds outstanding balance of {balance} cents")));}
     let cash_session_id = if req.payment_method == "cash" {
-        Some(crate::till::open_session_id_shared(&mut *tx, me.id).await?
+        Some(crate::till::open_session_id_shared(&mut tx, me.id).await?
             .ok_or_else(|| AppError::Conflict("open a till before recording a cash supplier payment".into()))?)
     } else { None };
     let payment_id: i64 = sqlx::query_scalar(

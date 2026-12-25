@@ -222,7 +222,7 @@ pub async fn journals(
 pub async fn create_journal(
     State(db): State<Db>,
     Extension(me): Extension<AuthUser>,
-    Json(req): Json<NewJournal>,
+    idem: crate::idempotency::Key, Json(req): Json<NewJournal>,
 ) -> Result<Json<JournalRow>> {
     let description = req.description.trim();
     if !crate::reports::valid_date(&req.entry_date) {
@@ -255,6 +255,7 @@ pub async fn create_journal(
     }
 
     let mut tx = db.begin().await?;
+    crate::idempotency::once(&mut tx, me.id, &idem).await?;
     for line in &req.lines {
         let active: bool = sqlx::query_scalar("SELECT active FROM gl_accounts WHERE id=$1")
             .bind(line.account_id).fetch_optional(&mut *tx).await?

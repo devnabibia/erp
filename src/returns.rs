@@ -72,17 +72,22 @@ pub async fn create(
     State(db): State<Db>,
     Extension(user): Extension<AuthUser>,
     Path(sale_id): Path<i64>,
-    Json(req): Json<NewReturn>,
+    idem: crate::idempotency::Key, Json(req): Json<NewReturn>,
 ) -> Result<Json<ReturnDetail>> {
     if req.lines.is_empty() || req.lines.iter().any(|l| l.qty <= 0) {
         return Err(AppError::BadRequest(
             "return needs lines with qty > 0".into(),
         ));
     }
+    if req.lines.len() > 200 {
+        return Err(AppError::BadRequest("a return can have at most 200 lines".into()));
+    }
+    crate::masters::check_len("reason", req.reason.as_deref(), 500)?;
     if req.refund_method.as_deref().is_some_and(|m| !["cash", "card", "mobile", "bank"].contains(&m)) {
         return Err(AppError::BadRequest("refund_method must be cash, card, mobile or bank".into()));
     }
     let mut tx = db.begin().await?;
+    crate::idempotency::once(&mut tx, user.id, &idem).await?;
     let (subtotal, total, method, branch_id): (i64, i64, String, i64) = sqlx::query_as(
         "SELECT subtotal_cents, total_cents, payment_method, branch_id FROM sales WHERE id=$1 FOR UPDATE",
     )

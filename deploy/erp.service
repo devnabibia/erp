@@ -13,6 +13,9 @@ ExecStartPre=/usr/local/bin/erp migrate
 ExecStart=/usr/local/bin/erp
 Restart=on-failure
 RestartSec=3
+# Each connected client uses a file descriptor.
+LimitNOFILE=65536
+TimeoutStopSec=35
 
 # Sandboxing: the app needs the network and nothing else.
 NoNewPrivileges=yes
