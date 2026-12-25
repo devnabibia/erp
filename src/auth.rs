@@ -55,6 +55,20 @@ impl Role {
         }
     }
 
+    fn as_str(self) -> &'static str {
+        match self {
+            Role::Cashier => "cashier",
+            Role::Manager => "manager",
+            Role::Admin => "admin",
+            Role::BusinessOwner => "business_owner",
+            Role::Administrator => "administrator",
+            Role::Accountant => "accountant",
+            Role::Salesperson => "salesperson",
+            Role::Storekeeper => "storekeeper",
+            Role::Viewer => "viewer",
+        }
+    }
+
     /// Compatibility policy for the existing route groups. Fine-grained
     /// module permissions are split out in a subsequent routing change.
     fn allows(self, minimum: Role) -> bool {
@@ -312,7 +326,7 @@ pub async fn me(
     State(db): State<Db>,
     Extension(u): Extension<AuthUser>,
 ) -> Result<Json<serde_json::Value>> {
-    let role = format!("{:?}", u.role).to_lowercase();
+    let role = u.role.as_str();
     let email: Option<String> = sqlx::query_scalar("SELECT email FROM users WHERE id=$1").bind(u.id).fetch_one(&db).await?;
     let branch_id: Option<i64> = sqlx::query_scalar("SELECT branch_id FROM users WHERE id=$1").bind(u.id).fetch_one(&db).await?;
     Ok(Json(serde_json::json!({ "id": u.id, "username": u.username, "email": email, "role": role, "branch_id": branch_id })))
