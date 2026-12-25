@@ -21,7 +21,7 @@ use std::net::SocketAddr;
 #[derive(Clone)]
 struct AppState { db: PgPool }
 
-#[derive(Clone)]
+#[derive(Clone, sqlx::FromRow)]
 struct Admin { id: i64, username: String }
 
 #[derive(Deserialize)]
@@ -40,7 +40,7 @@ struct Business {
 
 fn hash_password(password: &str) -> anyhow::Result<String> {
     let salt = SaltString::generate(&mut OsRng);
-    Ok(Argon2::default().hash_password(password.as_bytes(), &salt)?.to_string())
+    Ok(Argon2::default().hash_password(password.as_bytes(), &salt).map_err(|e| anyhow::anyhow!(e.to_string()))?.to_string())
 }
 
 fn verify_password(hash: &str, password: &str) -> bool {
