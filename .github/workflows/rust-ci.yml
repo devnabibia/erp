@@ -77,6 +77,8 @@ jobs:
           cargo fmt --all -- --check
       - name: Compile all targets
         run: cargo check --all-targets
+      - name: Build platform control-plane binary
+        run: cargo build --bin platform
       - name: Run Rust tests
         run: cargo test --all-targets
       - name: Apply migrations to PostgreSQL 16
