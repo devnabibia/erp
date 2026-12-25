@@ -11,7 +11,7 @@ BEGIN
     'purchase_orders','purchase_order_lines','sales','sale_returns',
     'cash_sessions','cash_movements','staff_shifts','business_expenses',
     'invoices','invoice_payments','supplier_bills','supplier_bill_payments',
-    'gl_accounts','journal_entries','journal_lines','audit_log','idempotency_keys'
+    'gl_accounts','journal_entries','journal_lines','audit_log'
   ] LOOP
     IF NOT EXISTS (
       SELECT 1 FROM pg_constraint
