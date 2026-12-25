@@ -822,6 +822,12 @@ mod tests {
         assert!(Role::Viewer.can_access(Role::Manager, &Method::GET, "/reports/summary"));
         assert!(!Role::Viewer.can_access(Role::Manager, &Method::POST, "/inventory/adjust"));
         assert!(!Role::Viewer.can_access(Role::Admin, &Method::GET, "/users"));
+        assert!(!Role::Salesperson.can_access(Role::Manager, &Method::GET, "/shifts"));
+        assert!(Role::Salesperson.can_access(Role::Cashier, &Method::GET, "/shifts/current"));
+        assert!(!Role::Salesperson.can_access(Role::Manager, &Method::POST, "/till/sessions/12/force-close"));
+        assert!(Role::Manager.can_access(Role::Manager, &Method::POST, "/till/sessions/12/force-close"));
+        assert!(!Role::Storekeeper.can_access(Role::Manager, &Method::POST, "/branches"));
+        assert!(!Role::Salesperson.can_access(Role::Manager, &Method::POST, "/sales/12/returns"));
     }
 
     #[test]
