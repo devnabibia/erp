@@ -243,6 +243,7 @@ async fn main() -> anyhow::Result<()> {
         .route("/users/:id/deactivate", post(auth::deactivate_user))
         .route("/users/:id/activate", post(auth::activate_user))
         .route("/users/:id/branch", post(auth::set_branch))
+        .route("/users/:id/branches", get(auth::get_branches).post(auth::set_branches))
         .route("/users/:id/password", post(auth::reset_password))
         .route("/audit", get(audit::list))
         .route_layer(guard(Role::Admin));
