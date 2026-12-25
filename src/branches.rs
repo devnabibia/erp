@@ -20,10 +20,14 @@ pub struct NewBranch {
     name: String,
     address: Option<String>,
 }
-pub async fn list(State(db): State<Db>) -> Result<Json<Vec<Branch>>> {
+pub async fn list(State(db): State<Db>, Extension(me): Extension<AuthUser>) -> Result<Json<Vec<Branch>>> {
     let rows = sqlx::query_as::<_, Branch>(
-        "SELECT id, code, name, address, active, created_at FROM branches ORDER BY id"
-    ).fetch_all(&db).await?;
+        "SELECT b.id, b.code, b.name, b.address, b.active, b.created_at FROM branches b
+         WHERE $1 IN ('business_owner','administrator','admin')
+            OR EXISTS (SELECT 1 FROM user_branch_memberships m WHERE m.user_id=$2 AND m.branch_id=b.id)
+            OR EXISTS (SELECT 1 FROM users u WHERE u.id=$2 AND u.branch_id=b.id)
+         ORDER BY b.id"
+    ).bind(me.role.as_str()).bind(me.id).fetch_all(&db).await?;
     Ok(Json(rows))
 }
 pub async fn create(
@@ -55,10 +59,11 @@ pub struct BranchStock {
     reorder_level: i64,
     on_hand: i64,
 }
-pub async fn stock(State(db): State<Db>, Path(id): Path<i64>) -> Result<Json<Vec<BranchStock>>> {
+pub async fn stock(State(db): State<Db>, Extension(me): Extension<AuthUser>, Path(id): Path<i64>) -> Result<Json<Vec<BranchStock>>> {
     let exists: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM branches WHERE id=$1 AND active)")
         .bind(id).fetch_one(&db).await?;
     if !exists { return Err(AppError::NotFound("branch not found".into())); }
+    crate::auth::ensure_branch_access(&mut *db.acquire().await?, &me, id).await?;
     let rows = sqlx::query_as::<_, BranchStock>(
         "SELECT p.id AS product_id,p.sku,p.name,p.reorder_level,COALESCE(SUM(m.qty),0)::BIGINT AS on_hand
          FROM products p LEFT JOIN stock_balances m ON m.product_id=p.id AND m.branch_id=$1
@@ -93,6 +98,8 @@ pub async fn transfer(
     crate::masters::check_len("note", req.note.as_deref(), 500)?;
     let mut tx = db.begin().await?;
     crate::idempotency::once(&mut tx, me.id, &idem).await?;
+    crate::auth::ensure_branch_access(&mut *tx, &me, req.from_branch_id).await?;
+    crate::auth::ensure_branch_access(&mut *tx, &me, req.to_branch_id).await?;
     let branches: i64 = sqlx::query_scalar(
         "SELECT COUNT(*) FROM branches WHERE id = ANY($1) AND active"
     ).bind(vec![req.from_branch_id, req.to_branch_id]).fetch_one(&mut *tx).await?;
@@ -137,14 +144,20 @@ pub struct TransferRow {
     note: Option<String>,
     created_at: String,
 }
-pub async fn transfers(State(db): State<Db>) -> Result<Json<Vec<TransferRow>>> {
+pub async fn transfers(State(db): State<Db>, Extension(me): Extension<AuthUser>) -> Result<Json<Vec<TransferRow>>> {
     let rows = sqlx::query_as::<_, TransferRow>(
         "SELECT t.id,f.name AS from_branch,b.name AS to_branch,p.name AS product,p.sku,
                 ABS(m.qty)::BIGINT AS qty,t.note,t.created_at
          FROM stock_transfers t JOIN branches f ON f.id=t.from_branch_id
          JOIN branches b ON b.id=t.to_branch_id
          JOIN stock_movements m ON m.ref_id=t.id AND m.kind='transfer_out'
-         JOIN products p ON p.id=m.product_id ORDER BY t.id DESC LIMIT 100"
-    ).fetch_all(&db).await?;
+         JOIN products p ON p.id=m.product_id
+         WHERE $1 IN ('business_owner','administrator','admin')
+            OR (EXISTS (SELECT 1 FROM user_branch_memberships x WHERE x.user_id=$2 AND x.branch_id=t.from_branch_id)
+                AND EXISTS (SELECT 1 FROM user_branch_memberships y WHERE y.user_id=$2 AND y.branch_id=t.to_branch_id))
+            OR (EXISTS (SELECT 1 FROM users u WHERE u.id=$2 AND u.branch_id=t.from_branch_id)
+                AND EXISTS (SELECT 1 FROM users u WHERE u.id=$2 AND u.branch_id=t.to_branch_id))
+         ORDER BY t.id DESC LIMIT 100"
+    ).bind(me.role.as_str()).bind(me.id).fetch_all(&db).await?;
     Ok(Json(rows))
 }
