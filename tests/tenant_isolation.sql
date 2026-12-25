@@ -90,8 +90,11 @@ BEGIN
   END;
 
   -- A tenant-two purchase order cannot contain a tenant-one product.
-  INSERT INTO purchase_orders(supplier_id,status,business_id)
-  VALUES (supplier_two,'open',tenant_two) RETURNING id INTO po_two;
+  INSERT INTO purchase_orders(supplier_id,status)
+  VALUES (supplier_two,'open') RETURNING id INTO po_two;
+  IF (SELECT business_id FROM purchase_orders WHERE id=po_two) <> tenant_two THEN
+    RAISE EXCEPTION 'derived tenant was not assigned from the purchase-order supplier';
+  END IF;
   BEGIN
     INSERT INTO purchase_order_lines(po_id,product_id,qty,unit_cost_cents,business_id)
     VALUES (po_two,product_one,1,50,tenant_two);
