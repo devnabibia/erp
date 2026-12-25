@@ -69,25 +69,59 @@ impl Role {
         }
     }
 
-    /// Compatibility policy for the existing route groups. Fine-grained
-    /// module permissions are split out in a subsequent routing change.
+    /// Compatibility policy for legacy accounts and route groups.
     pub(crate) fn allows(self, minimum: Role) -> bool {
         match minimum {
-            Role::Cashier => matches!(
-                self,
-                Role::Cashier | Role::Salesperson | Role::Manager | Role::Admin
-                    | Role::BusinessOwner | Role::Administrator
-            ),
-            Role::Manager => matches!(
-                self,
-                Role::BusinessOwner | Role::Administrator | Role::Manager | Role::Admin
-            ),
-            Role::Admin => matches!(
-                self,
-                Role::BusinessOwner | Role::Administrator | Role::Admin
-            ),
+            Role::Cashier => matches!(self, Role::Cashier | Role::Salesperson | Role::Manager | Role::Admin | Role::BusinessOwner | Role::Administrator),
+            Role::Manager => matches!(self, Role::BusinessOwner | Role::Administrator | Role::Manager | Role::Admin),
+            Role::Admin => matches!(self, Role::BusinessOwner | Role::Administrator | Role::Admin),
             _ => self == minimum,
         }
+    }
+
+    /// Fine-grained business-module authorization. This is checked on every
+    /// request in addition to the router's legacy grouping guard.
+    fn can_access(self, minimum: Role, method: &axum::http::Method, path: &str) -> bool {
+        use Role::*;
+        let get = *method == axum::http::Method::GET;
+        let write = !get;
+        let owner_admin = matches!(self, BusinessOwner | Administrator);
+        let manager = matches!(self, BusinessOwner | Administrator | Manager | Admin);
+        let accountant = matches!(self, BusinessOwner | Administrator | Accountant);
+        let storekeeper = matches!(self, BusinessOwner | Administrator | Manager | Admin | Storekeeper);
+        let sales = matches!(self, BusinessOwner | Administrator | Manager | Admin | Salesperson | Cashier);
+        let viewer = self == Viewer;
+
+        if path.starts_with("/users") || path == "/audit" {
+            return matches!(self, BusinessOwner | Administrator | Admin);
+        }
+        if path.starts_with("/reports/") {
+            return get && (accountant || manager || viewer);
+        }
+        if path == "/accounts" || path.starts_with("/journal-entries") ||
+            path.starts_with("/expenses") || path.starts_with("/invoices") ||
+            path.starts_with("/supplier-bills") {
+            return accountant && (get || write);
+        }
+        if path.starts_with("/inventory") || path.starts_with("/products") ||
+            path.starts_with("/suppliers") || path.starts_with("/purchase-orders") ||
+            path.starts_with("/stock-transfers") || path.starts_with("/branches") {
+            if get {
+                return storekeeper || sales || accountant || viewer;
+            }
+            return storekeeper;
+        }
+        if path.starts_with("/sales") || path.starts_with("/transactions") ||
+            path.starts_with("/customers") || path.starts_with("/shifts") ||
+            path.starts_with("/till") {
+            if path.starts_with("/sales") && get && (accountant || viewer) {
+                return true;
+            }
+            return sales && (get || write);
+        }
+        // Keep the legacy policy for endpoints not yet classified. The
+        // default is intentionally not a privilege expansion.
+        self.allows(minimum) || (owner_admin && self.allows(minimum))
     }
 }
 
@@ -141,7 +175,7 @@ pub async fn require(
             .await;
     }
     let role = Role::parse(&role_s).ok_or(AppError::Unauthorized)?;
-    if !role.allows(min) {
+    if !role.can_access(min, req.method(), req.uri().path()) {
         return Err(AppError::Forbidden);
     }
     req.extensions_mut().insert(AuthUser { id, username, role });
@@ -762,6 +796,20 @@ mod tests {
         assert!(Role::Salesperson.allows(Role::Cashier));
         assert!(Role::Manager.allows(Role::Manager));
         assert!(Role::BusinessOwner.allows(Role::Admin));
+    }
+
+    #[test]
+    fn module_permissions_separate_accounting_stock_sales_and_read_only_roles() {
+        use axum::http::Method;
+        assert!(Role::Accountant.can_access(Role::Manager, &Method::GET, "/journal-entries"));
+        assert!(!Role::Accountant.can_access(Role::Manager, &Method::POST, "/sales"));
+        assert!(Role::Storekeeper.can_access(Role::Manager, &Method::POST, "/inventory/adjust"));
+        assert!(!Role::Storekeeper.can_access(Role::Manager, &Method::POST, "/expenses"));
+        assert!(Role::Salesperson.can_access(Role::Cashier, &Method::POST, "/sales"));
+        assert!(!Role::Salesperson.can_access(Role::Cashier, &Method::GET, "/reports/summary"));
+        assert!(Role::Viewer.can_access(Role::Manager, &Method::GET, "/reports/summary"));
+        assert!(!Role::Viewer.can_access(Role::Manager, &Method::POST, "/inventory/adjust"));
+        assert!(!Role::Viewer.can_access(Role::Admin, &Method::GET, "/users"));
     }
 
     #[test]
