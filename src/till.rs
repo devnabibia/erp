@@ -126,13 +126,19 @@ async fn totals(conn: &mut PgConnection, s: &Session) -> Result<Totals> {
 }
 
 /// The user's open till, locked in shared mode (held until the transaction ends).
-pub async fn open_session_id_shared(conn: &mut PgConnection, user_id: i64, branch_id: i64) -> Result<Option<i64>> {
+pub async fn open_session_id_for_branch_shared(conn: &mut PgConnection, user_id: i64, branch_id: i64) -> Result<Option<i64>> {
     Ok(sqlx::query_scalar(
         "SELECT id FROM cash_sessions WHERE user_id=$1 AND branch_id=$2 AND closed_at IS NULL FOR SHARE",
     )
     .bind(user_id).bind(branch_id)
     .fetch_optional(conn)
     .await?)
+}
+
+/// The user's active till for business-level cash entries that do not belong to a sale branch.
+pub async fn open_session_id_shared(conn: &mut PgConnection, user_id: i64) -> Result<Option<i64>> {
+    Ok(sqlx::query_scalar("SELECT id FROM cash_sessions WHERE user_id=$1 AND closed_at IS NULL FOR SHARE")
+        .bind(user_id).fetch_optional(conn).await?)
 }
 
 #[derive(Deserialize)]
@@ -234,7 +240,7 @@ pub async fn movement(
     let branch_id: Option<i64> = sqlx::query_scalar("SELECT branch_id FROM cash_sessions WHERE user_id=$1 AND closed_at IS NULL")
         .bind(u.id).fetch_one(&mut *tx).await?;
     let branch_id = branch_id.ok_or_else(|| AppError::Conflict("your open till is a legacy unassigned session; close it and open a new till for a branch".into()))?;
-    let sid = open_session_id_shared(&mut tx, u.id, branch_id)
+    let sid = open_session_id_for_branch_shared(&mut tx, u.id, branch_id)
         .await?
         .ok_or_else(|| AppError::Conflict("open a till first".into()))?;
     sqlx::query("INSERT INTO cash_movements (session_id, user_id, amount_cents, reason) VALUES ($1,$2,$3,$4)")
