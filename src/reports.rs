@@ -216,7 +216,7 @@ pub async fn range(State(db): State<Db>, Extension(me): Extension<crate::auth::A
     let units: i64 = sqlx::query_scalar(
         "SELECT COALESCE(SUM(sl.qty),0)::BIGINT FROM sale_lines sl JOIN sales s ON s.id = sl.sale_id \
          WHERE s.created_at >= $1 AND s.created_at < $2 AND ($3::BIGINT IS NULL OR s.branch_id=$3) AND s.business_id=$4")
-        .bind(&from).bind(&after).bind(q.branch_id).fetch_one(&db).await?;
+        .bind(&from).bind(&after).bind(q.branch_id).bind(me.business_id).fetch_one(&db).await?;
     let daily: Vec<(String, i64, i64, i64)> = sqlx::query_as(
         "SELECT d, COALESCE(s.n,0)::BIGINT, COALESCE(s.rev,0)::BIGINT, COALESCE(r.ref,0)::BIGINT FROM \
            (SELECT LEFT(created_at,10) AS d, COUNT(*) AS n, SUM(total_cents) AS rev FROM sales \
@@ -231,6 +231,7 @@ pub async fn range(State(db): State<Db>, Extension(me): Extension<crate::auth::A
     .bind(&from)
     .bind(&after)
     .bind(q.branch_id)
+    .bind(me.business_id)
     .fetch_all(&db)
     .await?;
     let by_cashier: Vec<(String, i64, i64)> = sqlx::query_as(
@@ -242,7 +243,7 @@ pub async fn range(State(db): State<Db>, Extension(me): Extension<crate::auth::A
         "SELECT p.sku, p.name, SUM(sl.qty)::BIGINT, SUM(sl.qty*sl.unit_price_cents)::BIGINT FROM sale_lines sl \
          JOIN sales s ON s.id = sl.sale_id JOIN products p ON p.id = sl.product_id \
          WHERE s.created_at >= $1 AND s.created_at < $2 AND ($3::BIGINT IS NULL OR s.branch_id=$3) AND s.business_id=$4 AND p.business_id=$4 GROUP BY p.id ORDER BY 4 DESC LIMIT 50")
-        .bind(&from).bind(&after).bind(q.branch_id).fetch_all(&db).await?;
+        .bind(&from).bind(&after).bind(q.branch_id).bind(me.business_id).fetch_all(&db).await?;
     Ok(Json(json!({
         "from": from, "to": to,
         "totals": { "sales": sales, "gross_cents": subtotal, "discount_cents": discount, "sales_total_cents": total,
@@ -291,7 +292,7 @@ fn csv(name: String, body: String) -> impl IntoResponse {
 
 pub async fn sales_csv(State(db): State<Db>, Extension(me): Extension<crate::auth::AuthUser>, Query(q): Query<RangeQ>) -> Result<impl IntoResponse> {
     let (from, to, after) = resolve(&db, &q).await?;
-    if let Some(id)=q.branch_id { let ok: bool=sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM branches WHERE id=$1 AND active)").bind(id).fetch_one(&db).await?; if !ok { return Err(AppError::BadRequest("branch does not exist or is inactive".into())); } }
+    if let Some(id)=q.branch_id { let ok: bool=sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM branches WHERE id=$1 AND active AND business_id=$2)").bind(id).bind(me.business_id).fetch_one(&db).await?; if !ok { return Err(AppError::BadRequest("branch does not exist or is inactive".into())); } }
     #[allow(clippy::type_complexity)]
     let rows: Vec<(i64, String, String, String, String, i64, i64, i64, i64)> = sqlx::query_as(
         "SELECT s.id, s.created_at, COALESCE(u.username,''), COALESCE(c.name,''), s.payment_method, \
@@ -299,7 +300,7 @@ pub async fn sales_csv(State(db): State<Db>, Extension(me): Extension<crate::aut
                 COALESCE((SELECT SUM(r.refund_cents) FROM sale_returns r WHERE r.sale_id = s.id AND r.business_id=$4),0)::BIGINT \
          FROM sales s LEFT JOIN users u ON u.id = s.user_id LEFT JOIN customers c ON c.id = s.customer_id \
          WHERE s.created_at >= $1 AND s.created_at < $2 AND ($3::BIGINT IS NULL OR s.branch_id=$3) AND s.business_id=$4 ORDER BY s.id")
-        .bind(&from).bind(&after).bind(q.branch_id).fetch_all(&db).await?;
+        .bind(&from).bind(&after).bind(q.branch_id).bind(me.business_id).fetch_all(&db).await?;
     let mut out = String::from(
         "sale_id,date_utc,cashier,customer,payment,subtotal,discount,total,refunded\n",
     );
@@ -324,7 +325,7 @@ pub async fn inventory_csv(State(db): State<Db>, Extension(me): Extension<crate:
     let rows: Vec<(String, String, String, i64, i64, i64, i64)> = sqlx::query_as(
         "SELECT p.sku, p.name, COALESCE(p.barcode,''), COALESCE(SUM(m.qty),0)::BIGINT, p.reorder_level, p.cost_cents, p.price_cents \
          FROM products p LEFT JOIN stock_balances m ON m.product_id = p.id AND ($1::BIGINT IS NULL OR m.branch_id=$1) AND m.business_id=$2 WHERE p.active AND p.business_id=$2 GROUP BY p.id ORDER BY p.name")
-        .bind(q.branch_id).fetch_all(&db).await?;
+        .bind(q.branch_id).bind(me.business_id).fetch_all(&db).await?;
     let mut out =
         String::from("sku,name,barcode,on_hand,reorder_level,unit_cost,unit_price,stock_value\n");
     for (sku, name, bc, on_hand, reorder, cost, price) in rows {
