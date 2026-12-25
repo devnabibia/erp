@@ -49,6 +49,24 @@ me = request("/me", token=token)
 if me.get("username") != USERNAME or me.get("role") != "admin":
     raise SystemExit(f"unexpected /me response: {me!r}")
 
+# Unknown usernames have no trustworthy tenant. A failed login must not be
+# attributed to business 1 or create an unscoped business audit record.
+audit_before = request("/audit?limit=1", token=token).get("entries", [])
+try:
+    request("/login", "POST", {
+        "username": "ci-unknown-tenant-user",
+        "password": "ci-invalid-password-12345",
+    })
+    raise SystemExit("unknown-user login unexpectedly succeeded")
+except urllib.error.HTTPError as exc:
+    if exc.code != 401:
+        raise SystemExit(f"unknown-user login returned {exc.code}, expected 401")
+audit_after = request("/audit?limit=1", token=token).get("entries", [])
+before_id = audit_before[0]["id"] if audit_before else None
+after_id = audit_after[0]["id"] if audit_after else None
+if before_id != after_id:
+    raise SystemExit("unknown-user login created a tenant audit entry")
+
 # HTTP-level tenant isolation: a tenant-one admin must not read or mutate
 # tenant-two records even when their numeric IDs are known.
 FOREIGN_PRODUCT = 990000001
