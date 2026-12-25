@@ -74,27 +74,9 @@ After changing the Render start command and variables, wait for the deployment t
   PostgreSQL WAL archiving / point-in-time recovery; that is not set up here.
 - After a restore, run `MIGRATE_DATABASE_URL=... erp migrate` as the schema owner before starting the app. The web server deliberately does not apply migrations at startup; start it only after the migration command succeeds.
 
-## Two-factor authentication and sessions
+## Sessions
 
-- **How it works.** Any user can turn on 2FA in the Account tab: add the shown key to an authenticator app (Google
-  Authenticator, Authy, 1Password, ...; choose "enter a setup key"), type the code, and save the ten recovery codes that are
-  shown once. From then on, signing in asks for a 6-digit code (RFC 6238) or a recovery code. Each code works once, a code
-  from 30 seconds either side of now is accepted, and wrong codes count toward the login rate limit like wrong passwords.
-  Turning 2FA off needs the password and a code, so a stolen session alone cannot remove it.
-
-  Account tab and sign-out until they have enrolled.
-- **Lost phone.** An admin resets someone else's 2FA from the Users tab (their sessions end and they enrol again). If the
-  **only admin** loses their phone and recovery codes, nobody can reset them through the app; use the break-glass SQL as the
-  schema owner (the app role can run it too), then they sign in with the password and enrol again:
-
-      UPDATE users SET totp_enabled=false, totp_secret=NULL, totp_last_step=0 WHERE username='admin';
-      DELETE FROM mfa_recovery_codes WHERE user_id=(SELECT id FROM users WHERE username='admin');
-      DELETE FROM sessions WHERE user_id=(SELECT id FROM users WHERE username='admin');
-      INSERT INTO audit_log(action, entity, details) VALUES ('mfa.break_glass','user','{"by":"operator, via SQL"}'::jsonb);
-
-  Keep at least two admins, and keep recovery codes somewhere safe, to avoid needing this.
-- **Idle timeout.** A session also ends after `IDLE_TIMEOUT_SECS` (default 7200 = 2 hours) without any request, on top of the
-  12-hour maximum. Activity keeps it alive; the UI returns to the sign-in screen when it lapses.
+Sessions expire after 12 hours and also end after `IDLE_TIMEOUT_SECS` (default 7200 = 2 hours) without a request. Activity refreshes the idle timer; the UI returns to sign-in when a session expires.
 
 ## Configuration reference
 
@@ -127,10 +109,6 @@ checks on every route; least-privilege database roles; bodies capped at 256 KB.
 What is **not**, so you can decide:
 
 - **Rate-limit counters are kept in PostgreSQL**, so they survive restarts and are shared by all instances.
-- **Two-factor is TOTP only**: no passkeys/WebAuthn, no SMS. The setup shows a key to type in, not a QR code (some apps
-  can't scan one from this page anyway; all accept the key). The authenticator secret is stored in the database in plain
-  text, because the server must compute codes with it, so anyone who can read the database can generate codes: protect
-  database access and backups (and see "app role" below). 2FA is optional unless you set `REQUIRE_MFA`.
 - **Sessions are bearer tokens kept in the tab's session storage** (12 hours maximum, 2 hours idle by default). The CSP and
   escaping are what protect them from script injection.
 - **The app role can still edit business data**, including the users table, so a compromised application could grant itself
@@ -143,23 +121,7 @@ What is **not**, so you can decide:
 
 ## What was verified, and how
 
-plus the RFC 6238 test vectors in `cargo test`): enrolment, code reuse and replay refused, drift window, recovery codes
-single-use, six simultaneous sign-ins with one code giving exactly one winner, guessing codes rate limited, turning it off,
-admin reset, `REQUIRE_MFA` enforcement, the idle timeout, and the break-glass SQL (63 API checks, also run as the restricted
-database role); the whole 2FA journey in real Firefox (11 checks); backup, disaster (database dropped), restore, identical row-for-row fingerprint, app running on the
-restored database, tamper/overwrite/injection/truncation refusals, integrity checks catching planted damage; the login limiter
-(spoofed headers, proxy mode, recovery, distributed guessing, audit entries); constant-time unknown-user login (22 ms vs
-22 ms); password rules; body cap; expired-session cleanup; the restricted database role (every tampering attempt refused,
-all UI suites passing as that role); nginx in front of the app with a self-signed certificate (HSTS only when the proxy
-says HTTPS, forged `X-Real-IP` overwritten, rate limit, 413, slow-client timeout, redirect); a real headless Firefox 162
-running the whole UI under the enforcing CSP (26 checks, stable over six consecutive runs: injected script and external
-image blocked, hostile names inert, CSV download, no violations in normal use; with `CSP_MODE=off` the same injected script
-runs, so the test is sensitive); Caddy 2.11 in front of the app (the shipped Caddyfile validates; HSTS, forged address
-overwritten, body cap); and the jsdom suites (7 suites, 81 checks, plus 18 for 2FA).
-
-Not verified: Chrome, Safari and mobile browsers (only Firefox was available); the systemd
-units were checked with `systemd-analyze verify` and given a 3.0 "OK" exposure rating, but not started under systemd; the
-Dockerfile; running behind a real certificate authority; PostgreSQL versions other than 16.
+The CI workflow runs `cargo check` and `cargo test`. Historical MFA migration data remains in the database for compatibility, but the application no longer exposes or enforces two-factor authentication.
 
 
 ## Password reset email
