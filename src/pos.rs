@@ -266,8 +266,8 @@ pub async fn list(
     let rows = sqlx::query_as::<_, Sale>(&format!(
         "SELECT {SALE_COLS} FROM sales s WHERE s.business_id=$3 AND
          ($1 IN ('business_owner','administrator','admin')
-          OR EXISTS (SELECT 1 FROM user_branch_memberships mb WHERE mb.user_id=$2 AND mb.branch_id=s.branch_id AND mb.business_id=$3 AND mb.business_id=$3)
-          OR EXISTS (SELECT 1 FROM users u WHERE u.id=$2 AND u.branch_id=s.branch_id AND u.business_id=$3 AND u.business_id=$3))
+          OR EXISTS (SELECT 1 FROM user_branch_memberships mb WHERE mb.user_id=$2 AND mb.branch_id=s.branch_id AND mb.business_id=$3)
+          OR EXISTS (SELECT 1 FROM users u WHERE u.id=$2 AND u.branch_id=s.branch_id AND u.business_id=$3))
          ORDER BY s.id DESC LIMIT 100"
     ))
     .bind(user.role.as_str())
@@ -286,8 +286,8 @@ pub async fn list_mine(
     let rows = sqlx::query_as::<_, Sale>(&format!(
         "SELECT {SALE_COLS} FROM sales s WHERE s.user_id=$2 AND s.business_id=$3 AND
          ($1 IN ('business_owner','administrator','admin')
-          OR EXISTS (SELECT 1 FROM user_branch_memberships mb WHERE mb.user_id=$2 AND mb.branch_id=s.branch_id)
-          OR EXISTS (SELECT 1 FROM users u WHERE u.id=$2 AND u.branch_id=s.branch_id))
+          OR EXISTS (SELECT 1 FROM user_branch_memberships mb WHERE mb.user_id=$2 AND mb.branch_id=s.branch_id AND mb.business_id=$3)
+          OR EXISTS (SELECT 1 FROM users u WHERE u.id=$2 AND u.branch_id=s.branch_id AND u.business_id=$3))
          ORDER BY s.id DESC LIMIT 100"
     ))
     .bind(user.role.as_str())
