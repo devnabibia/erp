@@ -78,6 +78,19 @@ async fn load(db: &Db, id: i64) -> Result<Receipt> {
     Ok(Receipt { sale, lines, replayed: false })
 }
 
+/// Load a receipt only after checking the sale's owning branch. Cashier ownership
+/// checks remain an additional restriction in get_one.
+async fn load_authorized(db: &Db, id: i64, user: &AuthUser) -> Result<Receipt> {
+    let mut conn = db.acquire().await?;
+    let branch_id: i64 = sqlx::query_scalar("SELECT branch_id FROM sales WHERE id=$1")
+        .bind(id)
+        .fetch_one(&mut *conn)
+        .await?;
+    crate::auth::ensure_branch_access(&mut conn, user, branch_id).await?;
+    drop(conn);
+    load(db, id).await
+}
+
 pub async fn checkout(
     State(db): State<Db>,
     Extension(user): Extension<AuthUser>,
@@ -104,7 +117,7 @@ pub async fn checkout(
     let mut tx = db.begin().await?;
     if let Some(id) = crate::idempotency::claim(&mut tx, user.id, &idem).await? {
         drop(tx);
-        let mut receipt = load(&db, id).await?;
+        let mut receipt = load_authorized(&db, id, &user).await?;
         receipt.replayed = true;
         return Ok(Json(receipt));
     }
@@ -251,8 +264,14 @@ pub async fn list(
         return list_mine(State(db), Extension(user)).await;
     }
     let rows = sqlx::query_as::<_, Sale>(&format!(
-        "SELECT {SALE_COLS} FROM sales ORDER BY id DESC LIMIT 100"
+        "SELECT {SALE_COLS} FROM sales s WHERE
+         ($1 IN ('business_owner','administrator','admin')
+          OR EXISTS (SELECT 1 FROM user_branch_memberships mb WHERE mb.user_id=$2 AND mb.branch_id=s.branch_id)
+          OR EXISTS (SELECT 1 FROM users u WHERE u.id=$2 AND u.branch_id=s.branch_id))
+         ORDER BY s.id DESC LIMIT 100"
     ))
+    .bind(user.role.as_str())
+    .bind(user.id)
     .fetch_all(&db)
     .await?;
     Ok(Json(rows))
@@ -264,8 +283,13 @@ pub async fn list_mine(
     Extension(user): Extension<AuthUser>,
 ) -> Result<Json<Vec<Sale>>> {
     let rows = sqlx::query_as::<_, Sale>(&format!(
-        "SELECT {SALE_COLS} FROM sales WHERE user_id=$1 ORDER BY id DESC LIMIT 100"
+        "SELECT {SALE_COLS} FROM sales s WHERE s.user_id=$2 AND
+         ($1 IN ('business_owner','administrator','admin')
+          OR EXISTS (SELECT 1 FROM user_branch_memberships mb WHERE mb.user_id=$2 AND mb.branch_id=s.branch_id)
+          OR EXISTS (SELECT 1 FROM users u WHERE u.id=$2 AND u.branch_id=s.branch_id))
+         ORDER BY s.id DESC LIMIT 100"
     ))
+    .bind(user.role.as_str())
     .bind(user.id)
     .fetch_all(&db)
     .await?;
@@ -277,7 +301,7 @@ pub async fn get_one(
     Extension(user): Extension<AuthUser>,
     Path(id): Path<i64>,
 ) -> Result<Json<Receipt>> {
-    let receipt = load(&db, id).await?;
+    let receipt = load_authorized(&db, id, &user).await?;
     // Cashiers may open only their own receipts; managers and admins can inspect any sale.
     if user.role == crate::auth::Role::Cashier && receipt.sale.user_id != Some(user.id) {
         return Err(AppError::NotFound("sale not found".into()));
@@ -288,12 +312,19 @@ pub async fn get_one(
 /// A customer's purchase history (newest first).
 pub async fn list_by_customer(
     State(db): State<Db>,
+    Extension(user): Extension<AuthUser>,
     Path(cid): Path<i64>,
 ) -> Result<Json<Vec<Sale>>> {
     let rows = sqlx::query_as::<_, Sale>(&format!(
-        "SELECT {SALE_COLS} FROM sales WHERE customer_id=$1 ORDER BY id DESC LIMIT 100"
+        "SELECT {SALE_COLS} FROM sales s WHERE s.customer_id=$1 AND
+         ($2 IN ('business_owner','administrator','admin')
+          OR EXISTS (SELECT 1 FROM user_branch_memberships mb WHERE mb.user_id=$3 AND mb.branch_id=s.branch_id)
+          OR EXISTS (SELECT 1 FROM users u WHERE u.id=$3 AND u.branch_id=s.branch_id))
+         ORDER BY s.id DESC LIMIT 100"
     ))
     .bind(cid)
+    .bind(user.role.as_str())
+    .bind(user.id)
     .fetch_all(&db)
     .await?;
     Ok(Json(rows))
