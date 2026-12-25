@@ -99,7 +99,7 @@ pub async fn add_payment(State(db):State<Db>,Extension(me):Extension<AuthUser>,P
         .bind(id).bind(me.business_id).fetch_optional(&mut *tx).await?;
     if locked.is_none(){return Err(AppError::NotFound("supplier bill not found".into()));}
     let paid:i64=sqlx::query_scalar("SELECT COALESCE(SUM(amount_cents),0)::BIGINT FROM supplier_bill_payments WHERE bill_id=$1 AND business_id=$2")
-        .bind(id).fetch_one(&mut *tx).await?;
+        .bind(id).bind(me.business_id).fetch_one(&mut *tx).await?;
     let total:i64=sqlx::query_scalar("SELECT total_cents FROM supplier_bills WHERE id=$1 AND business_id=$2").bind(id).fetch_one(&mut *tx).await?;
     let balance=total-paid;
     if req.amount_cents>balance{return Err(AppError::BadRequest(format!("payment exceeds outstanding balance of {balance} cents")));}
