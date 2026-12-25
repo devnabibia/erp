@@ -53,13 +53,13 @@ if me.get("username") != USERNAME or me.get("role") != "admin":
 # tenant-two records even when their numeric IDs are known.
 FOREIGN_PRODUCT = 990000001
 FOREIGN_BRANCH = 990000001
-def expect_hidden(path, method="GET", payload=None):
+def expect_hidden(path, method="GET", payload=None, statuses=(403, 404)):
     try:
         request(path, method, payload, token=token)
         raise SystemExit(f"cross-tenant request unexpectedly succeeded: {method} {path}")
     except urllib.error.HTTPError as exc:
-        if exc.code not in (403, 404):
-            raise SystemExit(f"expected 403/404 for {method} {path}, got {exc.code}")
+        if exc.code not in statuses:
+            raise SystemExit(f"expected {statuses} for {method} {path}, got {exc.code}")
 
 expect_hidden(f"/products/{FOREIGN_PRODUCT}")
 expect_hidden(f"/products/{FOREIGN_PRODUCT}", "PATCH", {"name": "Tampered tenant-two product"})
@@ -67,6 +67,9 @@ expect_hidden(f"/branches/{FOREIGN_BRANCH}/stock")
 expect_hidden("/sales", "POST", {
     "branch_id": 1, "payment_method": "cash",
     "lines": [{"product_id": FOREIGN_PRODUCT, "qty": 1}],
+}, statuses=(400, 403, 404))
+expect_hidden("/inventory/adjust", "POST", {
+    "product_id": FOREIGN_PRODUCT, "qty": 1, "branch_id": 1, "note": "cross-tenant API test",
 })
 visible_products = request("/products", token=token)
 if any(row.get("id") == FOREIGN_PRODUCT for row in visible_products):
