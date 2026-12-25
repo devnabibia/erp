@@ -14,3 +14,6 @@ VALUES (990000001,'Tenant Two Secret Customer',990000001);
 
 INSERT INTO suppliers(id,name,business_id)
 VALUES (990000001,'Tenant Two Secret Supplier',990000001);
+
+INSERT INTO gl_accounts(id,code,name,account_type,business_id)
+VALUES (990000001,'1000','Tenant Two Secret Cash Account','asset',990000001);
