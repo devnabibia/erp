@@ -209,3 +209,20 @@ async fn main() -> anyhow::Result<()> {
     sqlx::migrate!("./migrations").run(&db).await?;
     serve(db, operator_key).await
 }
+
+#[cfg(test)]
+mod tests {
+    use super::transition_allowed;
+
+    #[test]
+    fn lifecycle_transitions_only_follow_the_defined_state_machine() {
+        assert!(transition_allowed("requested", "provisioning"));
+        assert!(transition_allowed("provisioning", "active"));
+        assert!(transition_allowed("active", "suspended"));
+        assert!(transition_allowed("suspended", "active"));
+        assert!(transition_allowed("failed", "provisioning"));
+        assert!(!transition_allowed("requested", "active"));
+        assert!(!transition_allowed("active", "provisioning"));
+        assert!(!transition_allowed("decommissioning", "active"));
+    }
+}
