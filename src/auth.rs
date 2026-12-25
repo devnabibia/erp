@@ -154,6 +154,8 @@ pub struct AuthUser {
     pub id: i64,
     pub username: String,
     pub role: Role,
+    /// Tenant identity is loaded from the authenticated database row, never from client input.
+    pub business_id: i64,
 }
 
 /// Enforce branch membership at the data-operation boundary. Platform/business
@@ -169,14 +171,17 @@ pub async fn ensure_branch_access(
     }
     let allowed: bool = sqlx::query_scalar(
         "SELECT EXISTS (
-            SELECT 1 FROM user_branch_memberships
-            WHERE user_id=$1 AND branch_id=$2
+            SELECT 1 FROM user_branch_memberships m
+            JOIN branches b ON b.id=m.branch_id
+            WHERE m.user_id=$1 AND m.branch_id=$2 AND b.business_id=$3
          ) OR EXISTS (
-            SELECT 1 FROM users WHERE id=$1 AND branch_id=$2
+            SELECT 1 FROM users u JOIN branches b ON b.id=u.branch_id
+            WHERE u.id=$1 AND u.branch_id=$2 AND u.business_id=$3 AND b.business_id=$3
          )"
     )
-    .bind(user.id)
+     .bind(user.id)
     .bind(branch_id)
+    .bind(user.business_id)
     .fetch_one(conn)
     .await?;
     if allowed { Ok(()) } else { Err(AppError::Forbidden) }
@@ -214,10 +219,10 @@ pub async fn require(
         ((crate::idle_secs() / 10).clamp(1, 60)) as f64,
     );
     // A session is valid until it expires (12 h) or has been idle too long; `stale` = last activity is old enough to refresh.
-    let row: Option<(i64, String, String, bool)> = sqlx::query_as(
-        "SELECT u.id, u.username, u.role, (s.last_seen < now() - make_interval(secs => $3)) FROM sessions s JOIN users u ON u.id = s.user_id WHERE s.token_hash = $1 AND s.expires_at > now() AND s.last_seen > now() - make_interval(secs => $2) AND u.active")
+    let row: Option<(i64, String, String, i64, bool)> = sqlx::query_as(
+        "SELECT u.id, u.username, u.role, u.business_id, (s.last_seen < now() - make_interval(secs => $3)) FROM sessions s JOIN users u ON u.id = s.user_id WHERE s.token_hash = $1 AND s.expires_at > now() AND s.last_seen > now() - make_interval(secs => $2) AND u.active")
         .bind(token_hash(token)).bind(idle).bind(touch).fetch_optional(&db).await?;
-    let (id, username, role_s, stale) = row.ok_or(AppError::Unauthorized)?;
+    let (id, username, role_s, business_id, stale) = row.ok_or(AppError::Unauthorized)?;
     if stale {
         let _ = sqlx::query("UPDATE sessions SET last_seen = now() WHERE token_hash = $1")
             .bind(token_hash(token))
@@ -228,7 +233,7 @@ pub async fn require(
     if !role.can_access(min, req.method(), req.uri().path()) {
         return Err(AppError::Forbidden);
     }
-    req.extensions_mut().insert(AuthUser { id, username, role });
+    req.extensions_mut().insert(AuthUser { id, username, role, business_id });
     Ok(next.run(req).await)
 }
 
@@ -460,8 +465,8 @@ pub async fn create_user(
     let hash = hash?;
     let mut tx = db.begin().await?;
     let row = sqlx::query_as::<_, UserRow>(
-        "INSERT INTO users (username, password_hash, role) VALUES ($1,$2,$3) RETURNING id, username, role, active, branch_id")
-        .bind(u.username.trim()).bind(hash).bind(&u.role).fetch_one(&mut *tx).await?;
+        "INSERT INTO users (username, password_hash, role, business_id) VALUES ($1,$2,$3,$4) RETURNING id, username, role, active, branch_id")
+        .bind(u.username.trim()).bind(hash).bind(&u.role).bind(me.business_id).fetch_one(&mut *tx).await?;
     audit::log(
         &mut tx,
         Some(&me),
@@ -475,11 +480,15 @@ pub async fn create_user(
     Ok(Json(row))
 }
 
-pub async fn list_users(State(db): State<Db>) -> Result<Json<Vec<UserRow>>> {
+pub async fn list_users(
+    State(db): State<Db>,
+    Extension(me): Extension<AuthUser>,
+) -> Result<Json<Vec<UserRow>>> {
     Ok(Json(
         sqlx::query_as::<_, UserRow>(
-            "SELECT id, username, role, active, branch_id FROM users ORDER BY id",
+            "SELECT id, username, role, active, branch_id FROM users WHERE business_id=$1 ORDER BY id",
         )
+        .bind(me.business_id)
         .fetch_all(&db)
         .await?,
     ))
@@ -509,15 +518,15 @@ async fn assign_branches(
     branch_ids.sort_unstable();
     branch_ids.dedup();
     let mut tx = db.begin().await?;
-    let exists: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM users WHERE id=$1)")
-        .bind(user_id).fetch_one(&mut *tx).await?;
+    let exists: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM users WHERE id=$1 AND business_id=$2)")
+        .bind(user_id).bind(me.business_id).fetch_one(&mut *tx).await?;
     if !exists {
         return Err(AppError::NotFound("user not found".into()));
     }
     if !branch_ids.is_empty() {
         let active_count: i64 = sqlx::query_scalar(
-            "SELECT COUNT(*) FROM branches WHERE active AND id = ANY($1)"
-        ).bind(&branch_ids).fetch_one(&mut *tx).await?;
+            "SELECT COUNT(*) FROM branches WHERE active AND business_id=$2 AND id = ANY($1)"
+        ).bind(&branch_ids).bind(me.business_id).fetch_one(&mut *tx).await?;
         if active_count != branch_ids.len() as i64 {
             return Err(AppError::BadRequest("one or more branches do not exist or are inactive".into()));
         }
@@ -560,16 +569,17 @@ pub async fn set_branches(
 
 pub async fn get_branches(
     State(db): State<Db>,
+    Extension(me): Extension<AuthUser>,
     Path(id): Path<i64>,
 ) -> Result<Json<serde_json::Value>> {
-    let exists: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM users WHERE id=$1)")
-        .bind(id).fetch_one(&db).await?;
+    let exists: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM users WHERE id=$1 AND business_id=$2)")
+        .bind(id).bind(me.business_id).fetch_one(&db).await?;
     if !exists {
         return Err(AppError::NotFound("user not found".into()));
     }
     let branch_ids: Vec<i64> = sqlx::query_scalar(
-        "SELECT branch_id FROM user_branch_memberships WHERE user_id=$1 ORDER BY branch_id"
-    ).bind(id).fetch_all(&db).await?;
+        "SELECT m.branch_id FROM user_branch_memberships m JOIN branches b ON b.id=m.branch_id WHERE m.user_id=$1 AND b.business_id=$2 ORDER BY m.branch_id"
+    ).bind(id).bind(me.business_id).fetch_all(&db).await?;
     Ok(Json(serde_json::json!({"id": id, "branch_ids": branch_ids})))
 }
 
@@ -584,8 +594,9 @@ pub async fn deactivate_user(
         ));
     }
     let mut tx = db.begin().await?;
-    let n = sqlx::query("UPDATE users SET active=FALSE WHERE id=$1")
+    let n = sqlx::query("UPDATE users SET active=FALSE WHERE id=$1 AND business_id=$2")
         .bind(id)
+        .bind(me.business_id)
         .execute(&mut *tx)
         .await?
         .rows_affected();
@@ -615,7 +626,7 @@ pub async fn activate_user(
     Path(id): Path<i64>,
 ) -> Result<Json<serde_json::Value>> {
     let mut tx = db.begin().await?;
-    let n = sqlx::query("UPDATE users SET active=TRUE WHERE id=$1")
+    let n = sqlx::query("UPDATE users SET active=TRUE WHERE id=$1 AND business_id=$2")
         .bind(id)
         .execute(&mut *tx)
         .await?
@@ -657,9 +668,10 @@ async fn set_password(db: &Db, id: i64, pw: &str, actor: &AuthUser, action: &str
     let (hash, _) = crate::limits::hashing(slot, move || hash_password(&pw)).await?;
     let hash = hash?;
     let mut tx = db.begin().await?;
-    let n = sqlx::query("UPDATE users SET password_hash=$1 WHERE id=$2")
+    let n = sqlx::query("UPDATE users SET password_hash=$1 WHERE id=$2 AND business_id=$3")
         .bind(hash)
         .bind(id)
+        .bind(actor.business_id)
         .execute(&mut *tx)
         .await?
         .rows_affected();
