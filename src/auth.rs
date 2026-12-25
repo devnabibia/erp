@@ -77,16 +77,14 @@ pub async fn require(
         .and_then(|v| v.strip_prefix("Bearer "))
         .ok_or(AppError::Unauthorized)?;
     let (idle, touch) = (
-        crate::mfa::idle_secs() as f64,
-        ((crate::mfa::idle_secs() / 10).clamp(1, 60)) as f64,
+        crate::idle_secs() as f64,
+        ((crate::idle_secs() / 10).clamp(1, 60)) as f64,
     );
     // A session is valid until it expires (12 h) or has been idle too long; `stale` = last activity is old enough to refresh.
-    let row: Option<(i64, String, String, bool, bool)> = sqlx::query_as(
-        "SELECT u.id, u.username, u.role, u.totp_enabled, (s.last_seen < now() - make_interval(secs => $3)) \
-         FROM sessions s JOIN users u ON u.id = s.user_id \
-         WHERE s.token_hash = $1 AND s.expires_at > now() AND s.last_seen > now() - make_interval(secs => $2) AND u.active")
+    let row: Option<(i64, String, String, bool)> = sqlx::query_as(
+        "SELECT u.id, u.username, u.role, (s.last_seen < now() - make_interval(secs => $3)) FROM sessions s JOIN users u ON u.id = s.user_id WHERE s.token_hash = $1 AND s.expires_at > now() AND s.last_seen > now() - make_interval(secs => $2) AND u.active")
         .bind(token_hash(token)).bind(idle).bind(touch).fetch_optional(&db).await?;
-    let (id, username, role_s, mfa_on, stale) = row.ok_or(AppError::Unauthorized)?;
+    let (id, username, role_s, stale) = row.ok_or(AppError::Unauthorized)?;
     if stale {
         let _ = sqlx::query("UPDATE sessions SET last_seen = now() WHERE token_hash = $1")
             .bind(token_hash(token))
@@ -97,16 +95,6 @@ pub async fn require(
     if role < min {
         return Err(AppError::Forbidden);
     }
-    // Roles that must use 2FA can only reach the enrolment endpoints until they have set it up.
-    if !mfa_on
-        && crate::mfa::required_for(&role_s)
-        && !matches!(
-            req.uri().path(),
-            "/me" | "/me/mfa/setup" | "/me/mfa/enable" | "/logout"
-        )
-    {
-        return Err(AppError::MfaSetup);
-    }
     req.extensions_mut().insert(AuthUser { id, username, role });
     Ok(next.run(req).await)
 }
@@ -115,7 +103,6 @@ pub async fn require(
 pub struct Login {
     username: String,
     password: String,
-    otp: Option<String>,
 }
 
 /// Failed sign-ins are recorded too (best effort: a logging problem must not change the 401).
@@ -238,33 +225,10 @@ pub async fn login(
         return Err(AppError::Unauthorized);
     }
 
-    // Password is right. If the account uses 2FA, a code is needed too (the row is locked so a code cannot be used twice at once).
     let mut tx = db.begin().await?;
-    let st = crate::mfa::lock_state(&mut tx, uid).await?;
-    // The row is now locked: refuse if the password was changed or the account disabled while we were verifying.
-    let unchanged: bool =
-        sqlx::query_scalar("SELECT active AND password_hash = $2 FROM users WHERE id = $1")
-            .bind(uid)
-            .bind(&phash)
-            .fetch_one(&mut *tx)
-            .await?;
-    if !unchanged {
-        return Err(AppError::Unauthorized);
-    }
-    let mut second_factor = false;
-    if st.enabled {
-        let otp = l.otp.as_deref().map(str::trim).filter(|o| !o.is_empty());
-        let Some(otp) = otp else {
-            tx.rollback().await?;
-            return Ok(Json(serde_json::json!({ "mfa_required": true })));
-        };
-        if !crate::mfa::consume_otp(&mut tx, uid, &st, otp).await? {
-            tx.rollback().await?;
-            reject_login(&db, username, Some(uid), "wrong one-time code", &ip).await;
-            return Err(AppError::Unauthorized);
-        }
-        second_factor = true;
-    }
+    let unchanged: bool = sqlx::query_scalar("SELECT active AND password_hash = $2 FROM users WHERE id = $1")
+        .bind(uid).bind(&phash).fetch_one(&mut *tx).await?;
+    if !unchanged { return Err(AppError::Unauthorized); }
 
     let mut raw = [0u8; 32];
     OsRng.fill_bytes(&mut raw);
@@ -278,14 +242,13 @@ pub async fn login(
         "login",
         "user",
         Some(uid),
-        serde_json::json!({"ip": ip, "mfa": second_factor}),
+        serde_json::json!({"ip": ip}),
     )
     .await?;
     tx.commit().await?;
     crate::security::record_success(&db, &ip, username).await?;
-    let setup_required = !st.enabled && crate::mfa::required_for(&role);
     Ok(Json(
-        serde_json::json!({ "token": token, "role": role, "expires_in_hours": 12, "mfa_setup_required": setup_required }),
+        serde_json::json!({ "token": token, "role": role, "expires_in_hours": 12 }),
     ))
 }
 
@@ -310,15 +273,9 @@ pub async fn me(
     State(db): State<Db>,
     Extension(u): Extension<AuthUser>,
 ) -> Result<Json<serde_json::Value>> {
-    let enabled: bool = sqlx::query_scalar("SELECT totp_enabled FROM users WHERE id=$1")
-        .bind(u.id)
-        .fetch_one(&db)
-        .await?;
     let role = format!("{:?}", u.role).to_lowercase();
-    Ok(Json(
-        serde_json::json!({ "id": u.id, "username": u.username, "mfa_enabled": enabled,
-        "mfa_setup_required": !enabled && crate::mfa::required_for(&role), "role": role }),
-    ))
+    let email: Option<String> = sqlx::query_scalar("SELECT email FROM users WHERE id=$1").bind(u.id).fetch_one(&db).await?;
+    Ok(Json(serde_json::json!({ "id": u.id, "username": u.username, "email": email, "role": role })))
 }
 
 #[derive(Deserialize)]
@@ -333,7 +290,6 @@ pub struct UserRow {
     username: String,
     role: String,
     active: bool,
-    mfa_enabled: bool,
 }
 
 pub async fn create_user(
@@ -361,7 +317,7 @@ pub async fn create_user(
         .map_err(|_| AppError::BadRequest("hash failed".into()))??;
     let mut tx = db.begin().await?;
     let row = sqlx::query_as::<_, UserRow>(
-        "INSERT INTO users (username, password_hash, role) VALUES ($1,$2,$3) RETURNING id, username, role, active, totp_enabled AS mfa_enabled")
+        "INSERT INTO users (username, password_hash, role) VALUES ($1,$2,$3) RETURNING id, username, role, active")
         .bind(u.username.trim()).bind(hash).bind(&u.role).fetch_one(&mut *tx).await?;
     audit::log(
         &mut tx,
@@ -379,7 +335,7 @@ pub async fn create_user(
 pub async fn list_users(State(db): State<Db>) -> Result<Json<Vec<UserRow>>> {
     Ok(Json(
         sqlx::query_as::<_, UserRow>(
-            "SELECT id, username, role, active, totp_enabled AS mfa_enabled FROM users ORDER BY id",
+            "SELECT id, username, role, active FROM users ORDER BY id",
         )
         .fetch_all(&db)
         .await?,
