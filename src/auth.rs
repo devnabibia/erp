@@ -73,7 +73,11 @@ impl Role {
     /// module permissions are split out in a subsequent routing change.
     fn allows(self, minimum: Role) -> bool {
         match minimum {
-            Role::Cashier => true,
+            Role::Cashier => matches!(
+                self,
+                Role::Cashier | Role::Salesperson | Role::Manager | Role::Admin
+                    | Role::BusinessOwner | Role::Administrator
+            ),
             Role::Manager => matches!(
                 self,
                 Role::BusinessOwner | Role::Administrator | Role::Manager | Role::Admin
@@ -741,6 +745,24 @@ pub async fn bootstrap_admin(db: &Db) -> anyhow::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn canonical_business_roles_parse_and_super_admin_is_not_a_business_user() {
+        for role in ["business_owner", "administrator", "manager", "accountant", "salesperson", "storekeeper", "viewer"] {
+            assert!(Role::parse(role).is_some(), "{role} should parse");
+        }
+        assert_eq!(Role::parse("super_admin"), None);
+    }
+
+    #[test]
+    fn coarse_route_groups_do_not_grant_pos_to_read_only_or_back_office_roles() {
+        assert!(Role::Viewer.allows(Role::Cashier) == false);
+        assert!(Role::Accountant.allows(Role::Cashier) == false);
+        assert!(Role::Storekeeper.allows(Role::Cashier) == false);
+        assert!(Role::Salesperson.allows(Role::Cashier));
+        assert!(Role::Manager.allows(Role::Manager));
+        assert!(Role::BusinessOwner.allows(Role::Admin));
+    }
 
     #[test]
     fn password_policy_accepts_a_long_unique_password() {
