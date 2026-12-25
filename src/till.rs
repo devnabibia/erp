@@ -231,9 +231,9 @@ pub async fn movement(
     };
     let mut tx = db.begin().await?;
     crate::idempotency::once(&mut tx, u.id, &idem).await?;
-    let branch_id: i64 = sqlx::query_scalar("SELECT branch_id FROM cash_sessions WHERE user_id=$1 AND closed_at IS NULL")
-        .bind(u.id).fetch_optional(&mut *tx).await?
-        .ok_or_else(|| AppError::Conflict("open a till first".into()))?;
+    let branch_id: Option<i64> = sqlx::query_scalar("SELECT branch_id FROM cash_sessions WHERE user_id=$1 AND closed_at IS NULL")
+        .bind(u.id).fetch_one(&mut *tx).await?;
+    let branch_id = branch_id.ok_or_else(|| AppError::Conflict("your open till is a legacy unassigned session; close it and open a new till for a branch".into()))?;
     let sid = open_session_id_shared(&mut tx, u.id, branch_id)
         .await?
         .ok_or_else(|| AppError::Conflict("open a till first".into()))?;
