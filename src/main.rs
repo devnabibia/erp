@@ -105,6 +105,7 @@ async fn main() -> anyhow::Result<()> {
     // Any signed-in user (cashier and up): POS counter work.
     let staff = Router::new()
         .route("/me", get(auth::me))
+        .route("/me/email", post(password_reset::set_email))
         .route("/logout", post(auth::logout))
         .route("/me/password", post(auth::change_password))
         .route("/products", get(masters::list_products))
