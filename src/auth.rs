@@ -166,6 +166,16 @@ pub async fn ensure_branch_access(
     user: &AuthUser,
     branch_id: i64,
 ) -> Result<()> {
+    let belongs_to_tenant: bool = sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM branches WHERE id=$1 AND business_id=$2)"
+    )
+    .bind(branch_id)
+    .bind(user.business_id)
+    .fetch_one(conn)
+    .await?;
+    if !belongs_to_tenant {
+        return Err(AppError::Forbidden);
+    }
     if matches!(user.role, Role::BusinessOwner | Role::Administrator | Role::Admin) {
         return Ok(());
     }
@@ -422,7 +432,8 @@ pub async fn me(
     let role = u.role.as_str();
     let email: Option<String> = sqlx::query_scalar("SELECT email FROM users WHERE id=$1").bind(u.id).fetch_one(&db).await?;
     let branch_id: Option<i64> = sqlx::query_scalar("SELECT branch_id FROM users WHERE id=$1").bind(u.id).fetch_one(&db).await?;
-    Ok(Json(serde_json::json!({ "id": u.id, "username": u.username, "email": email, "role": role, "branch_id": branch_id })))
+    let business_id: i64 = sqlx::query_scalar("SELECT business_id FROM users WHERE id=$1").bind(u.id).fetch_one(&db).await?;
+    Ok(Json(serde_json::json!({ "id": u.id, "username": u.username, "email": email, "role": role, "business_id": business_id, "branch_id": branch_id })))
 }
 
 #[derive(Deserialize)]
@@ -534,8 +545,8 @@ async fn assign_branches(
     sqlx::query("DELETE FROM user_branch_memberships WHERE user_id=$1")
         .bind(user_id).execute(&mut *tx).await?;
     for branch_id in &branch_ids {
-        sqlx::query("INSERT INTO user_branch_memberships(user_id,branch_id) VALUES($1,$2)")
-            .bind(user_id).bind(branch_id).execute(&mut *tx).await?;
+        sqlx::query("INSERT INTO user_branch_memberships(user_id,branch_id,business_id) VALUES($1,$2,$3)")
+            .bind(user_id).bind(branch_id).bind(me.business_id).execute(&mut *tx).await?;
     }
     let primary = branch_ids.first().copied();
     sqlx::query("UPDATE users SET branch_id=$1 WHERE id=$2")
