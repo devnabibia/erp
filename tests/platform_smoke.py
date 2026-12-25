@@ -9,14 +9,17 @@ import urllib.request
 BASE = os.environ.get("PLATFORM_BASE_URL", "http://127.0.0.1:3001")
 USERNAME = os.environ["PLATFORM_ADMIN_USERNAME"]
 PASSWORD = os.environ["PLATFORM_ADMIN_PASSWORD"]
+ERP_BASE = os.environ.get("ERP_BASE_URL", "http://127.0.0.1:3000")
+ERP_USERNAME = os.environ.get("ERP_ADMIN_USERNAME", "admin")
+ERP_PASSWORD = os.environ["ERP_ADMIN_PASSWORD"]
 
 
-def request(path, method="GET", payload=None, token=None):
+def request(path, method="GET", payload=None, token=None, base=BASE):
     data = None if payload is None else json.dumps(payload).encode()
     headers = {"Content-Type": "application/json"}
     if token:
         headers["Authorization"] = f"Bearer {token}"
-    req = urllib.request.Request(BASE + path, data=data, headers=headers, method=method)
+    req = urllib.request.Request(base + path, data=data, headers=headers, method=method)
     with urllib.request.urlopen(req, timeout=5) as response:
         body = response.read()
         if not body:
@@ -56,17 +59,34 @@ if admin.get("username") != USERNAME or admin.get("role") != "super_admin":
 businesses = request("/platform/businesses", token=token)
 if not isinstance(businesses, list) or not businesses:
     raise SystemExit("platform business directory is empty")
-business_id = businesses[0]["id"]
+# Keep an authenticated ERP session while the platform admin suspends its tenant.
+erp_login = request("/login", "POST", {"username": ERP_USERNAME, "password": ERP_PASSWORD}, base=ERP_BASE)
+erp_token = erp_login.get("token") if isinstance(erp_login, dict) else None
+if not erp_token:
+    raise SystemExit(f"ERP login did not return a token: {erp_login!r}")
+erp_me = request("/me", token=erp_token, base=ERP_BASE)
+business_id = erp_me.get("business_id")
+if not business_id or business_id not in [item["id"] for item in businesses]:
+    raise SystemExit(f"ERP user business is missing from platform directory: {erp_me!r}")
 
 suspended = request(f"/platform/businesses/{business_id}/status", "PATCH",
                     {"status": "suspended"}, token=token)
 if suspended.get("status") != "suspended":
     raise SystemExit(f"business suspension failed: {suspended!r}")
+try:
+    request("/me", token=erp_token, base=ERP_BASE)
+    raise SystemExit("suspended business retained access through an existing ERP session")
+except urllib.error.HTTPError as exc:
+    if exc.code != 401:
+        raise SystemExit(f"expected ERP 401 while tenant is suspended, got {exc.code}")
 
 active = request(f"/platform/businesses/{business_id}/status", "PATCH",
                  {"status": "active"}, token=token)
 if active.get("status") != "active":
     raise SystemExit(f"business reactivation failed: {active!r}")
+restored = request("/me", token=erp_token, base=ERP_BASE)
+if restored.get("business_id") != business_id:
+    raise SystemExit("ERP session did not recover after tenant reactivation")
 
 # Unknown usernames receive the same password-hash work and are throttled after five failures.
 for _ in range(5):
