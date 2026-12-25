@@ -155,6 +155,32 @@ pub struct AuthUser {
     pub role: Role,
 }
 
+/// Enforce branch membership at the data-operation boundary. Platform/business
+/// owners and legacy administrators retain business-wide access; all operational
+/// roles must have an explicit membership (or their legacy single branch).
+pub async fn ensure_branch_access(
+    conn: &mut sqlx::PgConnection,
+    user: &AuthUser,
+    branch_id: i64,
+) -> Result<()> {
+    if matches!(user.role, Role::BusinessOwner | Role::Administrator | Role::Admin) {
+        return Ok(());
+    }
+    let allowed: bool = sqlx::query_scalar(
+        "SELECT EXISTS (
+            SELECT 1 FROM user_branch_memberships
+            WHERE user_id=$1 AND branch_id=$2
+         ) OR EXISTS (
+            SELECT 1 FROM users WHERE id=$1 AND branch_id=$2
+         )"
+    )
+    .bind(user.id)
+    .bind(branch_id)
+    .fetch_one(conn)
+    .await?;
+    if allowed { Ok(()) } else { Err(AppError::Forbidden) }
+}
+
 fn hex(bytes: &[u8]) -> String {
     bytes.iter().map(|b| format!("{b:02x}")).collect()
 }
