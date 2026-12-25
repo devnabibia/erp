@@ -124,7 +124,7 @@ impl Role {
         }
         if path.starts_with("/branches") {
             return get && (manager || stock_operator || sales || accountant || viewer)
-                || write && manager;
+                || write && business_admin;
         }
         if path.starts_with("/sales") || path.starts_with("/transactions") ||
             path.starts_with("/customers") || path.starts_with("/shifts") ||
