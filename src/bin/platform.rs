@@ -16,7 +16,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use sqlx::{postgres::PgPoolOptions, PgPool};
-use std::net::SocketAddr;
+use std::{net::SocketAddr, sync::OnceLock};
 
 #[derive(Clone)]
 struct AppState { db: PgPool }
@@ -46,6 +46,35 @@ fn hash_password(password: &str) -> anyhow::Result<String> {
 fn verify_password(hash: &str, password: &str) -> bool {
     PasswordHash::new(hash).ok().is_some_and(|parsed|
         Argon2::default().verify_password(password.as_bytes(), &parsed).is_ok())
+}
+
+static DUMMY_HASH: OnceLock<String> = OnceLock::new();
+
+fn dummy_hash() -> &'static str {
+    DUMMY_HASH.get_or_init(|| hash_password("platform-login-timing-equalizer").unwrap_or_default())
+}
+
+async fn login_blocked(db: &PgPool, username: &str) -> Result<bool, sqlx::Error> {
+    sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM platform.login_failures WHERE username=$1 AND blocked_until>now())"
+    ).bind(username).fetch_one(db).await
+}
+
+async fn record_login_failure(db: &PgPool, username: &str) -> Result<(), sqlx::Error> {
+    sqlx::query(
+        "INSERT INTO platform.login_failures(username,attempts,window_started_at,blocked_until)
+         VALUES($1,1,now(),NULL)
+         ON CONFLICT(username) DO UPDATE SET
+           attempts=CASE WHEN platform.login_failures.window_started_at < now()-interval '15 minutes'
+                         THEN 1 ELSE platform.login_failures.attempts+1 END,
+           window_started_at=CASE WHEN platform.login_failures.window_started_at < now()-interval '15 minutes'
+                                  THEN now() ELSE platform.login_failures.window_started_at END,
+           blocked_until=CASE WHEN
+             (CASE WHEN platform.login_failures.window_started_at < now()-interval '15 minutes'
+                   THEN 1 ELSE platform.login_failures.attempts+1 END) >= 5
+             THEN now()+interval '15 minutes' ELSE NULL END"
+    ).bind(username).execute(db).await?;
+    Ok(())
 }
 
 fn token_hash(token: &str) -> String {
@@ -92,16 +121,29 @@ async fn login(
     if username.is_empty() || username.len() > 100 || input.password.len() > 128 {
         return Err(error(StatusCode::BAD_REQUEST, "invalid credentials format"));
     }
+    let blocked = login_blocked(&state.db, username).await
+        .map_err(|_| error(StatusCode::INTERNAL_SERVER_ERROR, "authentication unavailable"))?;
+    if blocked {
+        return Err(error(StatusCode::TOO_MANY_REQUESTS, "too many failed sign-in attempts; try again later"));
+    }
     let row: Option<(i64, String)> = sqlx::query_as(
         "SELECT id,password_hash FROM platform.admins WHERE username=$1 AND active=TRUE"
     ).bind(username).fetch_optional(&state.db).await
         .map_err(|_| error(StatusCode::INTERNAL_SERVER_ERROR, "authentication unavailable"))?;
     let Some((admin_id, password_hash)) = row else {
+        let _ = verify_password(dummy_hash(), &input.password);
+        record_login_failure(&state.db, username).await
+            .map_err(|_| error(StatusCode::INTERNAL_SERVER_ERROR, "authentication unavailable"))?;
         return Err(error(StatusCode::UNAUTHORIZED, "invalid username or password"));
     };
     if !verify_password(&password_hash, &input.password) {
+        record_login_failure(&state.db, username).await
+            .map_err(|_| error(StatusCode::INTERNAL_SERVER_ERROR, "authentication unavailable"))?;
         return Err(error(StatusCode::UNAUTHORIZED, "invalid username or password"));
     }
+    sqlx::query("DELETE FROM platform.login_failures WHERE username=$1")
+        .bind(username).execute(&state.db).await
+        .map_err(|_| error(StatusCode::INTERNAL_SERVER_ERROR, "authentication unavailable"))?;
     let mut raw = [0u8; 32];
     OsRng.fill_bytes(&mut raw);
     let token: String = raw.iter().map(|b| format!("{b:02x}")).collect();
