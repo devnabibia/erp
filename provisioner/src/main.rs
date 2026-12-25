@@ -177,7 +177,7 @@ async fn get_tenant(
 fn transition_allowed(from: &str, to: &str) -> bool {
     matches!((from,to),
         ("requested","provisioning" | "failed" | "decommissioning")
-        | ("provisioning","active" | "failed")
+        | ("provisioning","failed")
         | ("active","suspended" | "decommissioning")
         | ("suspended","active" | "decommissioning")
         | ("failed","provisioning" | "decommissioning")
