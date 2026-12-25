@@ -65,7 +65,14 @@ Against staging only:
 
 Business provisioning is not yet enabled. Do not manually insert customer businesses or owner accounts as a workaround.
 
-## 5. Release decision
+## 5. Additional launch gates
+
+- Implement and test safe business + first-owner provisioning before accepting customer signups.
+- Review every tenant-owned API route and background job for tenant scoping.
+- Run progressive load tests (including the intended concurrent-client target) on isolated staging; do not infer production capacity from compilation or smoke tests.
+- Confirm monitoring, backup retention, and an operator recovery procedure.
+
+## 6. Release decision
 
 Merge and production deployment remain blocked until all of the following are true:
 
@@ -76,6 +83,8 @@ Merge and production deployment remain blocked until all of the following are tr
 - [ ] Tenant isolation tests pass at API and database layers.
 - [ ] Restricted database-role checks pass.
 - [ ] Platform control-plane tests pass in staging.
+- [ ] Business provisioning and first-owner onboarding are implemented and tested.
+- [ ] Load and operational-readiness tests pass.
 - [ ] Rollback/recovery procedure has been rehearsed on staging.
 - [ ] Production backup and maintenance window are confirmed.
 
@@ -84,8 +93,12 @@ If any check fails, stop, preserve logs, fix the branch, and repeat the staging 
 ## Current state
 
 - Branch: `feature/official-user-roles`
-- PR: #56
-- Latest validated commit at the time this checklist was added: `d0cae0c`
-- CI: passed for that commit.
-- Staging restore and staging migration: not yet performed.
-- Production: remains on `master`; no production migration or deployment is authorized by this checklist.
+- PR: #56 (open; not merged)
+- Latest branch commit before this checklist refresh: `df65b757bdf553f0e3564d4f36266c17c1ba5405`
+- CI: passed for `df65b75`.
+- Production database: latest verified migration is version 26; versions 27–37 have not been applied.
+- Staging restore and real-data migration validation: not yet performed; a recent production backup/export is required.
+- Platform control plane: code and CI tests exist, but separate Render deployment is not complete.
+- Business provisioning and first-owner onboarding: not implemented.
+- Load testing at the intended concurrency target: not performed.
+- Production Render service: remains on `master`, Free plan, auto-deploy enabled; no production migration or deployment has been performed.
