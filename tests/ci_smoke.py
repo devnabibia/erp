@@ -49,6 +49,35 @@ me = request("/me", token=token)
 if me.get("username") != USERNAME or me.get("role") != "admin":
     raise SystemExit(f"unexpected /me response: {me!r}")
 
+# HTTP-level tenant isolation: a tenant-one admin must not read or mutate
+# tenant-two records even when their numeric IDs are known.
+FOREIGN_PRODUCT = 990000001
+FOREIGN_BRANCH = 990000001
+def expect_hidden(path, method="GET", payload=None):
+    try:
+        request(path, method, payload, token=token)
+        raise SystemExit(f"cross-tenant request unexpectedly succeeded: {method} {path}")
+    except urllib.error.HTTPError as exc:
+        if exc.code not in (403, 404):
+            raise SystemExit(f"expected 403/404 for {method} {path}, got {exc.code}")
+
+expect_hidden(f"/products/{FOREIGN_PRODUCT}")
+expect_hidden(f"/products/{FOREIGN_PRODUCT}", "PATCH", {"name": "Tampered tenant-two product"})
+expect_hidden(f"/branches/{FOREIGN_BRANCH}/stock")
+expect_hidden("/sales", "POST", {
+    "branch_id": 1, "payment_method": "cash",
+    "lines": [{"product_id": FOREIGN_PRODUCT, "qty": 1}],
+})
+visible_products = request("/products", token=token)
+if any(row.get("id") == FOREIGN_PRODUCT for row in visible_products):
+    raise SystemExit("tenant-two product leaked into tenant-one product listing")
+visible_customers = request("/customers", token=token)
+if any(row.get("name") == "Tenant Two Secret Customer" for row in visible_customers):
+    raise SystemExit("tenant-two customer leaked into tenant-one customer listing")
+visible_suppliers = request("/suppliers", token=token)
+if any(row.get("name") == "Tenant Two Secret Supplier" for row in visible_suppliers):
+    raise SystemExit("tenant-two supplier leaked into tenant-one supplier listing")
+
 for path in ("/products", "/branches", "/inventory"):
     result = request(path, token=token)
     if not isinstance(result, list):
