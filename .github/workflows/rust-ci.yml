@@ -87,6 +87,14 @@ jobs:
         run: |
           psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -c "CREATE ROLE erp_app LOGIN PASSWORD 'ci-app-password';"
           psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -v app=erp_app -v owner=erp -f scripts/db-roles.sql
+      - name: Verify platform control plane is isolated from runtime role
+        run: |
+          if psql "postgres://erp_app:ci-app-password@localhost:5432/erp" -v ON_ERROR_STOP=1 -c "SELECT 1 FROM platform.admins LIMIT 1"; then
+            echo "erp_app unexpectedly accessed platform identities"
+            exit 1
+          else
+            echo "PASS: erp_app cannot access platform identities"
+          fi
       - name: Smoke-test the server using the restricted role
         run: |
           APP_DATABASE_URL=postgres://erp_app:ci-app-password@localhost:5432/erp ./target/debug/erp > /tmp/erp-ci.log 2>&1 &
