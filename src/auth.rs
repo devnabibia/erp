@@ -85,10 +85,9 @@ impl Role {
         use Role::*;
         let get = *method == axum::http::Method::GET;
         let write = !get;
-        let owner_admin = matches!(self, BusinessOwner | Administrator);
         let manager = matches!(self, BusinessOwner | Administrator | Manager | Admin);
         let accountant = matches!(self, BusinessOwner | Administrator | Accountant);
-        let storekeeper = matches!(self, BusinessOwner | Administrator | Manager | Admin | Storekeeper);
+        let stock_operator = matches!(self, BusinessOwner | Administrator | Manager | Admin | Storekeeper);
         let sales = matches!(self, BusinessOwner | Administrator | Manager | Admin | Salesperson | Cashier);
         let viewer = self == Viewer;
 
@@ -103,16 +102,28 @@ impl Role {
             path.starts_with("/supplier-bills") {
             return accountant && (get || write);
         }
-        if path == "/branches" && write {
-            return manager;
-        }
-        if path.starts_with("/inventory") || path.starts_with("/products") ||
-            path.starts_with("/suppliers") || path.starts_with("/purchase-orders") ||
-            path.starts_with("/stock-transfers") || path.starts_with("/branches") {
-            if get {
-                return storekeeper || sales || accountant || viewer;
+        if path.starts_with("/purchase-orders") {
+            if path.ends_with("/receive") {
+                return write && stock_operator;
             }
-            return storekeeper;
+            return get && (manager || self == Storekeeper || accountant || viewer)
+                || write && manager;
+        }
+        if path.starts_with("/suppliers") {
+            return get && (manager || self == Storekeeper || accountant || viewer)
+                || write && manager;
+        }
+        if path.starts_with("/products") {
+            return get && (stock_operator || sales || accountant || viewer)
+                || write && manager;
+        }
+        if path.starts_with("/inventory") || path.starts_with("/stock-transfers") {
+            return get && (stock_operator || sales || accountant || viewer)
+                || write && stock_operator;
+        }
+        if path.starts_with("/branches") {
+            return get && (manager || stock_operator || sales || accountant || viewer)
+                || write && manager;
         }
         if path.starts_with("/sales") || path.starts_with("/transactions") ||
             path.starts_with("/customers") || path.starts_with("/shifts") ||
@@ -133,7 +144,7 @@ impl Role {
         }
         // Keep the legacy policy for endpoints not yet classified. The
         // default is intentionally not a privilege expansion.
-        self.allows(minimum) || (owner_admin && self.allows(minimum))
+        self.allows(minimum)
     }
 }
 
@@ -816,6 +827,10 @@ mod tests {
         assert!(Role::Accountant.can_access(Role::Manager, &Method::GET, "/journal-entries"));
         assert!(!Role::Accountant.can_access(Role::Manager, &Method::POST, "/sales"));
         assert!(Role::Storekeeper.can_access(Role::Manager, &Method::POST, "/inventory/adjust"));
+        assert!(Role::Storekeeper.can_access(Role::Manager, &Method::POST, "/purchase-orders/12/receive"));
+        assert!(!Role::Storekeeper.can_access(Role::Manager, &Method::POST, "/purchase-orders"));
+        assert!(!Role::Storekeeper.can_access(Role::Manager, &Method::POST, "/suppliers"));
+        assert!(!Role::Storekeeper.can_access(Role::Manager, &Method::POST, "/products"));
         assert!(!Role::Storekeeper.can_access(Role::Manager, &Method::POST, "/expenses"));
         assert!(Role::Salesperson.can_access(Role::Cashier, &Method::POST, "/sales"));
         assert!(!Role::Salesperson.can_access(Role::Cashier, &Method::GET, "/reports/summary"));
