@@ -12,7 +12,6 @@ use axum::{
     routing::{get, patch, post},
     Extension, Json, Router,
 };
-use rand_core::RngCore as _;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
