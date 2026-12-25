@@ -43,4 +43,11 @@ SELECT 'audit log protection missing or disabled (append-only triggers)', CASE W
   SELECT COUNT(*) FROM pg_trigger WHERE tgrelid = 'audit_log'::regclass AND NOT tgisinternal
     AND tgname IN ('audit_log_no_change', 'audit_log_no_truncate') AND tgenabled = 'O') = 2 THEN 0 ELSE 1 END
 UNION ALL
+SELECT 'goods received not invoiced differs from unbilled receipts', CASE
+  WHEN NOT EXISTS (SELECT 1 FROM gl_accounts WHERE code = '2050') THEN 0
+  WHEN (SELECT COALESCE(SUM(l.credit_cents - l.debit_cents), 0) FROM journal_lines l
+          JOIN gl_accounts a ON a.id = l.account_id WHERE a.code = '2050')
+     = (SELECT COALESCE(SUM(l.received_qty * l.unit_cost_cents), 0) FROM purchase_order_lines l
+          WHERE NOT EXISTS (SELECT 1 FROM supplier_bills b WHERE b.purchase_order_id = l.po_id)) THEN 0 ELSE 1 END
+UNION ALL
 SELECT 'no active admin user', CASE WHEN EXISTS (SELECT 1 FROM users WHERE role = 'admin' AND active) THEN 0 ELSE 1 END;

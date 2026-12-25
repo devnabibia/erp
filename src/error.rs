@@ -33,6 +33,10 @@ impl From<sqlx::Error> for AppError {
                     "the system is busy with another operation, please try again".into(),
                 )
             }
+            // invalid byte sequence (e.g. a NUL in text): bad input.
+            sqlx::Error::Database(ref d) if matches!(d.code().as_deref(), Some("22021")) => {
+                AppError::BadRequest("text contains unsupported characters".into())
+            }
             sqlx::Error::Database(ref d) if d.is_foreign_key_violation() => {
                 AppError::BadRequest("referenced record does not exist".into())
             }

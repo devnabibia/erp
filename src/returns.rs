@@ -18,6 +18,8 @@ use sqlx::FromRow;
 #[derive(Deserialize)]
 pub struct NewReturn {
     reason: Option<String>,
+    /// How to hand back money already paid on a credit sale. Defaults to the latest payment's method.
+    refund_method: Option<String>,
     lines: Vec<RetLine>,
 }
 #[derive(Deserialize)]
@@ -34,6 +36,8 @@ pub struct Ret {
     refund_cents: i64,
     reason: Option<String>,
     created_at: String,
+    paid_back_cents: i64,
+    paid_back_method: Option<String>,
 }
 #[derive(Serialize, FromRow)]
 pub struct RetLineOut {
@@ -48,7 +52,7 @@ pub struct ReturnDetail {
     lines: Vec<RetLineOut>,
 }
 
-const RET_COLS: &str = "id, sale_id, user_id, refund_cents, reason, created_at";
+const RET_COLS: &str = "id, sale_id, user_id, refund_cents, reason, created_at, paid_back_cents, paid_back_method";
 
 async fn load(db: &Db, id: i64) -> Result<ReturnDetail> {
     let ret = sqlx::query_as::<_, Ret>(&format!("SELECT {RET_COLS} FROM sale_returns WHERE id=$1"))
@@ -75,6 +79,9 @@ pub async fn create(
             "return needs lines with qty > 0".into(),
         ));
     }
+    if req.refund_method.as_deref().is_some_and(|m| !["cash", "card", "mobile", "bank"].contains(&m)) {
+        return Err(AppError::BadRequest("refund_method must be cash, card, mobile or bank".into()));
+    }
     let mut tx = db.begin().await?;
     let (subtotal, total, method, branch_id): (i64, i64, String, i64) = sqlx::query_as(
         "SELECT subtotal_cents, total_cents, payment_method, branch_id FROM sales WHERE id=$1 FOR UPDATE",
@@ -95,7 +102,9 @@ pub async fn create(
 
     let mut refund_total = 0i64;
     let mut returned_cost = 0i64;
-    for l in &req.lines {
+    let mut ordered: Vec<&RetLine> = req.lines.iter().collect();
+    ordered.sort_by_key(|l| l.product_id);
+    for l in ordered {
         let (sold, price, unit_cost): (i64, i64, i64) = sqlx::query_as(
             "SELECT COALESCE(SUM(qty),0)::BIGINT, COALESCE(MAX(unit_price_cents),0)::BIGINT, COALESCE(MAX(unit_cost_cents),0)::BIGINT FROM sale_lines WHERE sale_id=$1 AND product_id=$2")
             .bind(sale_id).bind(l.product_id).fetch_one(&mut *tx).await?;
@@ -140,6 +149,7 @@ pub async fn create(
         returned_cost = line_cost;
         sqlx::query("INSERT INTO sale_return_lines (return_id, product_id, qty, refund_cents) VALUES ($1,$2,$3,$4)")
             .bind(ret_id).bind(l.product_id).bind(l.qty).bind(refund).execute(&mut *tx).await?;
+        crate::inventory::blend_cost(&mut tx, l.product_id, l.qty, unit_cost).await?;
         sqlx::query("INSERT INTO stock_movements (product_id, branch_id, qty, kind, ref_id) VALUES ($1,$2,$3, 'return', $4)")
             .bind(l.product_id).bind(branch_id).bind(l.qty).bind(ret_id).execute(&mut *tx).await?;
         refund_total = refund_total.checked_add(refund)
@@ -154,6 +164,34 @@ pub async fn create(
         "cash" => "1000", "credit" => "1100", "card" | "mobile" => "1010",
         other => return Err(AppError::BadRequest(format!("unsupported original payment method: {other}"))),
     };
+    // Credit sales: whatever has been paid beyond what is still owed goes back to the customer.
+    let mut paid_back = 0i64;
+    let mut paid_back_method: Option<String> = None;
+    if method == "credit" {
+        let (paid, returned, already_back, latest): (i64, i64, i64, Option<String>) = sqlx::query_as(
+            "SELECT \
+               (SELECT COALESCE(SUM(p.amount_cents),0)::BIGINT FROM invoice_payments p JOIN invoices i ON i.id=p.invoice_id WHERE i.sale_id=$1), \
+               (SELECT COALESCE(SUM(refund_cents),0)::BIGINT FROM sale_returns WHERE sale_id=$1), \
+               (SELECT COALESCE(SUM(paid_back_cents),0)::BIGINT FROM sale_returns WHERE sale_id=$1), \
+               (SELECT p.payment_method FROM invoice_payments p JOIN invoices i ON i.id=p.invoice_id WHERE i.sale_id=$1 ORDER BY p.id DESC LIMIT 1)")
+            .bind(sale_id).fetch_one(&mut *tx).await?;
+        // `returned` already includes this return.
+        paid_back = (paid - (total - returned) - already_back).max(0);
+        if paid_back > 0 {
+            let how = req.refund_method.clone().or(latest)
+                .ok_or_else(|| AppError::BadRequest("choose a refund_method".into()))?;
+            if how == "cash" {
+                let till = session_id
+                    .ok_or_else(|| AppError::Conflict("open your till before giving a cash refund".into()))?;
+                sqlx::query("INSERT INTO cash_movements (session_id,user_id,amount_cents,reason) VALUES ($1,$2,$3,$4)")
+                    .bind(till).bind(user.id).bind(-paid_back).bind(format!("Refund for return #{ret_id}"))
+                    .execute(&mut *tx).await?;
+            }
+            sqlx::query("UPDATE sale_returns SET paid_back_cents=$1, paid_back_method=$2 WHERE id=$3")
+                .bind(paid_back).bind(&how).bind(ret_id).execute(&mut *tx).await?;
+            paid_back_method = Some(how);
+        }
+    }
     let mut journal = Vec::new();
     if refund_total > 0 {
         journal.push(crate::accounting::SystemJournalLine {
@@ -163,6 +201,17 @@ pub async fn create(
         journal.push(crate::accounting::SystemJournalLine {
             account_code: refund_account, description: Some("Customer refund".into()),
             debit_cents: 0, credit_cents: refund_total,
+        });
+    }
+    if let Some(how) = &paid_back_method {
+        journal.push(crate::accounting::SystemJournalLine {
+            account_code: "1100", description: Some("Overpayment returned".into()),
+            debit_cents: paid_back, credit_cents: 0,
+        });
+        journal.push(crate::accounting::SystemJournalLine {
+            account_code: if how == "cash" { "1000" } else { "1010" },
+            description: Some("Money paid back to customer".into()),
+            debit_cents: 0, credit_cents: paid_back,
         });
     }
     if returned_cost > 0 {
@@ -184,6 +233,7 @@ pub async fn create(
     }
     audit::log(&mut tx, Some(&user), "sale.return", "sale_return", Some(ret_id), json!({
         "sale_id": sale_id, "refund_cents": refund_total, "returned_cost_cents": returned_cost, "reason": req.reason, "payment_method": method,
+        "paid_back_cents": paid_back, "paid_back_method": paid_back_method,
         "lines": req.lines.iter().map(|l| json!({"product_id": l.product_id, "qty": l.qty})).collect::<Vec<_>>(),
     })).await?;
     tx.commit().await?;

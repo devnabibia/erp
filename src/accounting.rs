@@ -5,6 +5,9 @@ use serde::{Deserialize, Serialize};
 use serde_json::json;
 use sqlx::FromRow;
 
+/// Upper bound per manual journal line, far below BIGINT so that report totals cannot overflow.
+const MAX_LINE_CENTS: i64 = 10_000_000_000_000;
+
 #[derive(Serialize, FromRow)]
 pub struct Account {
     id: i64,
@@ -238,6 +241,9 @@ pub async fn create_journal(
         if line.account_id <= 0 || line.debit_cents < 0 || line.credit_cents < 0
             || (line.debit_cents == 0) == (line.credit_cents == 0) {
             return Err(AppError::BadRequest("each line must have a valid account and exactly one positive debit or credit".into()));
+        }
+        if line.debit_cents > MAX_LINE_CENTS || line.credit_cents > MAX_LINE_CENTS {
+            return Err(AppError::BadRequest("journal line amount is too large".into()));
         }
         debit_total = debit_total.checked_add(line.debit_cents)
             .ok_or_else(|| AppError::BadRequest("journal debit total is too large".into()))?;

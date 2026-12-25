@@ -621,7 +621,7 @@ async function retForm(id){
   $('#rform').onsubmit=async e=>{e.preventDefault();
     const lines=[...document.querySelectorAll('[data-p]')].map(i=>({product_id:+i.dataset.p,qty:+i.value})).filter(l=>l.qty>0);
     if(!lines.length)return toast('Enter a quantity to return',1);
-    try{const r=await api('/sales/'+id+'/returns',{method:'POST',body:{reason:$('#rr').value||null,lines}});toast('Refund '+money(r.refund_cents));$('#rf').innerHTML=''}catch(x){toast(x.message,1)}};
+    try{const r=await api('/sales/'+id+'/returns',{method:'POST',body:{reason:$('#rr').value||null,lines}});toast('Refund '+money(r.refund_cents)+(r.paid_back_cents?' - give back '+money(r.paid_back_cents)+' by '+r.paid_back_method:''));$('#rf').innerHTML=''}catch(x){toast(x.message,1)}};
 }
 
 /* ---------- Till (cash drawer) ---------- */

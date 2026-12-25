@@ -68,7 +68,7 @@ pub async fn summary(
             'low_stock_items', (
                 SELECT COALESCE(SUM((on_hand <= reorder_level)::int),0)::BIGINT FROM stock_totals
             ),
-            'open_purchase_orders', (SELECT COUNT(*) FROM purchase_orders WHERE status='open'),
+            'open_purchase_orders', (SELECT COUNT(*) FROM purchase_orders WHERE status IN ('open','partially_received')),
             'top_products', COALESCE((
                 SELECT jsonb_agg(jsonb_build_object(
                     'name', name, 'units', units, 'revenue_cents', revenue_cents

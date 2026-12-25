@@ -53,7 +53,13 @@ async fn ready(
                   AND column_name='unit_cost_cents'
             )
             AND EXISTS (
-                SELECT 1 FROM erp.gl_accounts WHERE code='6100'
+                SELECT 1 FROM information_schema.columns
+                WHERE table_schema='erp'
+                  AND table_name='sale_returns'
+                  AND column_name='paid_back_cents'
+            )
+            AND EXISTS (
+                SELECT 1 FROM erp.gl_accounts WHERE code='2050'
             )",
     )
     .fetch_one(&db)

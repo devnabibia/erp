@@ -47,7 +47,7 @@ pub async fn create(State(db):State<Db>,Extension(me):Extension<AuthUser>,Json(r
             &mut tx, me.id, "supplier_bill", id, &format!("Supplier bill #{id}"),
             Some(&reference_key), vec![
                 crate::accounting::SystemJournalLine {
-                    account_code: "1200", description: Some("Inventory received".into()),
+                    account_code: "2050", description: Some("Goods received now invoiced".into()),
                     debit_cents: total, credit_cents: 0,
                 },
                 crate::accounting::SystemJournalLine {

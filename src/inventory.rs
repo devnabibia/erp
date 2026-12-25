@@ -10,6 +10,41 @@ use serde::{Deserialize, Serialize};
 use serde_json::json;
 use sqlx::FromRow;
 
+/// Weighted average cost: blend incoming units into `products.cost_cents`.
+/// Call before inserting their stock movement. Locks the product row.
+pub async fn blend_cost(conn: &mut sqlx::PgConnection, product_id: i64, qty: i64, unit_cost: i64) -> Result<()> {
+    let cost: i64 = sqlx::query_scalar("SELECT cost_cents FROM products WHERE id=$1 FOR UPDATE")
+        .bind(product_id).fetch_one(&mut *conn).await?;
+    let on_hand: i64 = sqlx::query_scalar("SELECT COALESCE(SUM(qty),0)::BIGINT FROM stock_movements WHERE product_id=$1")
+        .bind(product_id).fetch_one(&mut *conn).await?;
+    sqlx::query("UPDATE products SET cost_cents=$1 WHERE id=$2")
+        .bind(average_cost(on_hand, cost, qty, unit_cost)).bind(product_id)
+        .execute(&mut *conn).await?;
+    Ok(())
+}
+
+/// Rounded to the nearest cent. The result lies between the two input costs, so it fits in i64.
+fn average_cost(on_hand: i64, cost: i64, qty: i64, unit_cost: i64) -> i64 {
+    let (held, added) = (i128::from(on_hand.max(0)), i128::from(qty));
+    let units = held + added;
+    if units <= 0 {
+        return unit_cost;
+    }
+    ((held * i128::from(cost) + added * i128::from(unit_cost) + units / 2) / units) as i64
+}
+
+#[cfg(test)]
+mod tests {
+    use super::average_cost;
+
+    #[test]
+    fn average_cost_weights_by_quantity_and_rounds() {
+        assert_eq!(average_cost(9, 100, 1, 900), 180);
+        assert_eq!(average_cost(0, 500, 3, 100), 100);
+        assert_eq!(average_cost(1, 100, 2, 101), 101);
+    }
+}
+
 #[derive(Serialize, FromRow)]
 pub struct StockRow {
     id: i64,

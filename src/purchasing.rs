@@ -183,7 +183,7 @@ pub async fn receive(
     .fetch_all(&mut *tx)
     .await?;
 
-    let requested: Vec<ReceiveLine> = match req.lines {
+    let mut requested: Vec<ReceiveLine> = match req.lines {
         Some(lines) => lines,
         None => lines.iter()
             .filter(|line| line.qty > line.received_qty)
@@ -194,9 +194,14 @@ pub async fn receive(
         return Err(AppError::BadRequest("enter at least one quantity to receive".into()));
     }
 
+    // Lock products in the same order as checkout does, to avoid deadlocks.
+    requested.sort_by_key(|item| lines.iter().find(|l| l.id == item.line_id).map(|l| l.product_id));
+
     let mut seen = std::collections::HashSet::new();
     let mut received_units = 0_i64;
     let mut received_total = 0_i64;
+    // The first stock movement of this receipt identifies its journal entry.
+    let mut receipt_id: Option<i64> = None;
     for item in &requested {
         if item.qty <= 0 {
             return Err(AppError::BadRequest("received quantities must be positive whole numbers".into()));
@@ -220,26 +225,41 @@ pub async fn receive(
         .bind(line.id)
         .execute(&mut *tx)
         .await?;
-        sqlx::query(
-            "INSERT INTO stock_movements (product_id, branch_id, qty, kind, ref_id) VALUES ($1,$2,$3,'purchase',$4)"
+        crate::inventory::blend_cost(&mut tx, line.product_id, item.qty, line.unit_cost_cents).await?;
+        let movement_id: i64 = sqlx::query_scalar(
+            "INSERT INTO stock_movements (product_id, branch_id, qty, kind, ref_id) VALUES ($1,$2,$3,'purchase',$4) RETURNING id"
         )
         .bind(line.product_id)
         .bind(branch_id)
         .bind(item.qty)
         .bind(id)
-        .execute(&mut *tx)
+        .fetch_one(&mut *tx)
         .await?;
-        sqlx::query("UPDATE products SET cost_cents=$1 WHERE id=$2")
-            .bind(line.unit_cost_cents)
-            .bind(line.product_id)
-            .execute(&mut *tx)
-            .await?;
+        receipt_id.get_or_insert(movement_id);
         received_units = received_units.checked_add(item.qty)
             .ok_or_else(|| AppError::BadRequest("received quantity exceeds the supported limit".into()))?;
         let amount = item.qty.checked_mul(line.unit_cost_cents)
             .and_then(|v| received_total.checked_add(v))
             .ok_or_else(|| AppError::BadRequest("received amount exceeds the supported limit".into()))?;
         received_total = amount;
+    }
+
+    if let Some(receipt_id) = receipt_id.filter(|_| received_total > 0) {
+        crate::accounting::post_system_journal(
+            &mut tx, me.id, "po_receipt", receipt_id,
+            &format!("Goods received on purchase order #{id}"),
+            Some(&format!("po-receipt:{receipt_id}")),
+            vec![
+                crate::accounting::SystemJournalLine {
+                    account_code: "1200", description: Some("Inventory received".into()),
+                    debit_cents: received_total, credit_cents: 0,
+                },
+                crate::accounting::SystemJournalLine {
+                    account_code: "2050", description: Some("Awaiting supplier bill".into()),
+                    debit_cents: 0, credit_cents: received_total,
+                },
+            ],
+        ).await?;
     }
 
     let complete = lines.iter().all(|line| {

@@ -1,0 +1,119 @@
+diff --git a/src/invoices.rs b/src/invoices.rs
+index 6699818..9d9b4ac 100644
+--- a/src/invoices.rs
++++ b/src/invoices.rs
+@@ -24,8 +24,8 @@ pub struct InvoiceRow {
+ const SELECT_INVOICES: &str = "SELECT i.id, i.sale_id, i.customer_id, c.name AS customer_name, \
+  to_char(i.due_date, 'YYYY-MM-DD') AS due_date, i.total_cents, \
+  COALESCE(SUM(p.amount_cents),0)::BIGINT AS paid_cents, \
+- (i.total_cents-COALESCE(SUM(p.amount_cents),0))::BIGINT AS balance_cents, \
+- CASE WHEN COALESCE(SUM(p.amount_cents),0)>=i.total_cents THEN 'paid' \
++ GREATEST(i.total_cents-COALESCE(SUM(p.amount_cents),0)-(SELECT COALESCE(SUM(r.refund_cents),0) FROM sale_returns r WHERE r.sale_id=i.sale_id),0)::BIGINT AS balance_cents, \
++ CASE WHEN COALESCE(SUM(p.amount_cents),0)+(SELECT COALESCE(SUM(r.refund_cents),0) FROM sale_returns r WHERE r.sale_id=i.sale_id)>=i.total_cents THEN 'paid' \
+       WHEN i.due_date < CURRENT_DATE THEN 'overdue' ELSE 'unpaid' END AS status, \
+  to_char(i.created_at AT TIME ZONE 'UTC','YYYY-MM-DD HH24:MI:SS') AS created_at \
+  FROM invoices i JOIN customers c ON c.id=i.customer_id LEFT JOIN invoice_payments p ON p.invoice_id=i.id";
+@@ -59,7 +59,7 @@ pub async fn list(State(db): State<Db>, Query(q): Query<InvoiceQuery>) -> Result
+         return Err(AppError::BadRequest("status must be paid, unpaid or overdue".into()));
+     }
+     // Aggregate filtering belongs in HAVING, not WHERE; build the query with a HAVING predicate.
+-    let sql = format!("{SELECT_INVOICES} WHERE ($2::bigint IS NULL OR i.customer_id=$2) GROUP BY i.id,c.name HAVING ($1::text IS NULL OR CASE WHEN COALESCE(SUM(p.amount_cents),0)>=i.total_cents THEN 'paid' WHEN i.due_date<CURRENT_DATE THEN 'overdue' ELSE 'unpaid' END=$1) ORDER BY i.id DESC LIMIT 500");
++    let sql = format!("{SELECT_INVOICES} WHERE ($2::bigint IS NULL OR i.customer_id=$2) GROUP BY i.id,c.name HAVING ($1::text IS NULL OR CASE WHEN COALESCE(SUM(p.amount_cents),0)+(SELECT COALESCE(SUM(r.refund_cents),0) FROM sale_returns r WHERE r.sale_id=i.sale_id)>=i.total_cents THEN 'paid' WHEN i.due_date<CURRENT_DATE THEN 'overdue' ELSE 'unpaid' END=$1) ORDER BY i.id DESC LIMIT 500");
+     let rows = sqlx::query_as::<_, InvoiceRow>(&sql).bind(q.status).bind(q.customer_id).fetch_all(&db).await?;
+     Ok(Json(rows))
+ }
+@@ -83,13 +83,16 @@ pub async fn add_payment(State(db): State<Db>, Extension(me): Extension<AuthUser
+     }
+     let reference = req.reference.map(|s| s.trim().chars().take(120).collect::<String>()).filter(|s| !s.is_empty());
+     let mut tx = db.begin().await?;
+-    let locked: Option<i64> = sqlx::query_scalar("SELECT id FROM invoices WHERE id=$1 FOR UPDATE")
++    let locked: Option<i64> = sqlx::query_scalar("SELECT i.id FROM invoices i JOIN sales s ON s.id=i.sale_id WHERE i.id=$1 FOR UPDATE")
+         .bind(id).fetch_optional(&mut *tx).await?;
+     if locked.is_none() { return Err(AppError::NotFound("invoice not found".into())); }
+     let paid: i64 = sqlx::query_scalar("SELECT COALESCE(SUM(amount_cents),0)::BIGINT FROM invoice_payments WHERE invoice_id=$1")
+         .bind(id).fetch_one(&mut *tx).await?;
+     let total: i64 = sqlx::query_scalar("SELECT total_cents FROM invoices WHERE id=$1").bind(id).fetch_one(&mut *tx).await?;
+-    let balance = total - paid;
++    let credited: i64 = sqlx::query_scalar(
++        "SELECT COALESCE(SUM(r.refund_cents),0)::BIGINT FROM sale_returns r JOIN invoices i ON i.sale_id=r.sale_id WHERE i.id=$1")
++        .bind(id).fetch_one(&mut *tx).await?;
++    let balance = (total - paid - credited).max(0);
+     if req.amount_cents > balance { return Err(AppError::BadRequest(format!("payment exceeds outstanding balance of {balance} cents"))); }
+     let cash_session_id = if req.payment_method == "cash" {
+         Some(crate::till::open_session_id_shared(&mut *tx, me.id).await?
+diff --git a/src/returns.rs b/src/returns.rs
+index 853a05e..4dd46d3 100644
+--- a/src/returns.rs
++++ b/src/returns.rs
+@@ -1,5 +1,6 @@
+ //! Sales returns: restock returned items and compute the refund.
+-//! Refund per line = unit price * qty, scaled by (total / subtotal) so a sale-level discount is shared proportionally.
++//! Refund per line = unit price * qty, scaled by (total / subtotal) so a sale-level discount is shared proportionally,
++//! rounded on the running total of the sale's returns.
+ use crate::{
+     audit,
+     auth::AuthUser,
+@@ -116,9 +117,19 @@ pub async fn create(
+                 sold - returned
+             )));
+         }
++        // Round on the running total, not per line, so that returning a whole sale in pieces
++        // refunds exactly what was paid.
++        let (returned_gross, refunded): (i64, i64) = sqlx::query_as(
++            "SELECT COALESCE(SUM(rl.qty * (SELECT MAX(sl.unit_price_cents) FROM sale_lines sl \
++                     WHERE sl.sale_id=r.sale_id AND sl.product_id=rl.product_id)),0)::BIGINT, \
++                    COALESCE(SUM(rl.refund_cents),0)::BIGINT \
++             FROM sale_return_lines rl JOIN sale_returns r ON r.id=rl.return_id WHERE r.sale_id=$1")
++            .bind(sale_id).fetch_one(&mut *tx).await?;
+         let refund = if subtotal > 0 {
+-            price.checked_mul(l.qty).and_then(|amount| amount.checked_mul(total))
+-                .map(|amount| amount / subtotal)
++            price.checked_mul(l.qty)
++                .and_then(|amount| returned_gross.checked_add(amount))
++                .and_then(|gross| i64::try_from(i128::from(gross) * i128::from(total) / i128::from(subtotal)).ok())
++                .and_then(|due| due.checked_sub(refunded))
+                 .ok_or_else(|| AppError::BadRequest("refund amount exceeds the supported limit".into()))?
+         } else {
+             0
+diff --git a/tests/ci_smoke.py b/tests/ci_smoke.py
+index 130a48c..531d14b 100644
+--- a/tests/ci_smoke.py
++++ b/tests/ci_smoke.py
+@@ -175,4 +175,37 @@ trial = request("/reports/trial-balance", token=token)
+ if sum(x["debits_cents"] for x in trial) != sum(x["credits_cents"] for x in trial):
+     raise SystemExit("trial balance became unbalanced after return and stock adjustment posting")
+ 
++# Returning a discounted sale one unit at a time must refund exactly what was paid.
++def make_sale(payment_method, qty, discount=0, customer_id=None):
++    return request("/sales", "POST", {
++        "payment_method": payment_method, "discount_cents": discount, "customer_id": customer_id,
++        "lines": [{"product_id": product_id, "qty": qty}],
++    }, token=token)
++
++def give_back(sale_id, qty):
++    return request(f"/sales/{sale_id}/returns", "POST", {
++        "lines": [{"product_id": product_id, "qty": qty}],
++    }, token=token)["refund_cents"]
++
++discounted = make_sale("cash", 3, discount=1)
++refunds = [give_back(discounted["id"], 1) for _ in range(3)]
++if sum(refunds) != discounted["total_cents"]:
++    raise SystemExit(f"partial returns {refunds} do not add up to {discounted['total_cents']}")
++
++# A return on an invoiced credit sale must reduce what the customer owes.
++customer = request("/customers", "POST", {"name": "CI credit customer"}, token=token)
++credit_sale = make_sale("credit", 2, customer_id=customer["id"])
++invoice = request("/invoices", "POST", {"sale_id": credit_sale["id"], "due_date": "2099-01-31"}, token=token)
++give_back(credit_sale["id"], 1)
++after = request(f"/invoices/{invoice['id']}", token=token)["invoice"]
++if after["balance_cents"] != 2500 or after["status"] != "unpaid":
++    raise SystemExit(f"invoice ignored the return: {after!r}")
++give_back(credit_sale["id"], 1)
++after = request(f"/invoices/{invoice['id']}", token=token)["invoice"]
++if after["balance_cents"] != 0 or after["status"] != "paid":
++    raise SystemExit(f"fully returned invoice is still owed: {after!r}")
++paid_list = request("/invoices?status=paid", token=token)
++if invoice["id"] not in [row["id"] for row in paid_list]:
++    raise SystemExit("fully returned invoice missing from the paid filter")
++
+ print("PASS: health, login, restricted-role reads, manual and automatic balanced journal posting, trial balance, financial statements, stock adjustments and sales returns")

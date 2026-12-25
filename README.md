@@ -19,7 +19,7 @@ Open http://localhost:3000 for the web UI (embedded in the binary from `web/inde
 Cashiers can sell, manage their own shifts and tills, and review their own receipts. Managers can manage catalogue, purchasing, stock, branches, expenses, invoices, supplier bills and reports. Admins can manage users, MFA resets and audit history.
 
 Money is integer cents everywhere. Stock is an append-only ledger (`stock_movements`);
-on-hand = SUM(qty). Purchases, sales, returns and adjustments all write to it, inside transactions. Checkout snapshots each line's unit cost; returns reverse revenue/payment and COGS using that snapshot. Negative stock adjustments post inventory shrinkage expense; positive adjustments post inventory gains. Historical sale costs migrated from current product costs are estimates because original checkout costs were not retained.
+on-hand = SUM(qty). Purchases, sales, returns and adjustments all write to it, inside transactions. Checkout snapshots each line's unit cost; returns reverse revenue/payment and COGS using that snapshot. Receiving a purchase order debits inventory and credits Goods received not invoiced (2050); the supplier bill moves that amount to accounts payable. Stock cost is a weighted average across branches. A return on a credit sale pays back anything paid beyond what is still owed (`refund_method`, default: the latest payment's method). Negative stock adjustments post inventory shrinkage expense; positive adjustments post inventory gains. Historical sale costs migrated from current product costs are estimates because original checkout costs were not retained.
 
 | Module | Endpoints |
 |---|---|
