@@ -78,4 +78,12 @@ except urllib.error.HTTPError as exc:
     if exc.code != 429:
         raise SystemExit(f"expected 429 after repeated failures, got {exc.code}")
 
-print("PASS: platform login, identity, business controls, audit events and login throttling")
+request("/platform/logout", "POST", token=token)
+try:
+    request("/platform/me", token=token)
+    raise SystemExit("platform logout did not revoke the session")
+except urllib.error.HTTPError as exc:
+    if exc.code != 401:
+        raise SystemExit(f"expected 401 after logout, got {exc.code}")
+
+print("PASS: platform dashboard, login, identity, business controls, audit, throttling and session revocation")
