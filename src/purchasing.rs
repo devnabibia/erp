@@ -52,17 +52,17 @@ pub struct PoDetail {
     total_cents: i64,
 }
 
-async fn load(db: impl sqlx::PgExecutor<'_> + Copy, id: i64) -> Result<PoDetail> {
+async fn load(db: impl sqlx::PgExecutor<'_> + Copy, id: i64, business_id: i64) -> Result<PoDetail> {
     let po = sqlx::query_as::<_, Po>(
-        "SELECT id,supplier_id,branch_id,status,created_at,received_at FROM purchase_orders WHERE id=$1",
+        "SELECT id,supplier_id,branch_id,status,created_at,received_at FROM purchase_orders WHERE id=$1 AND business_id=$2",
     )
-    .bind(id)
+    .bind(id).bind(business_id)
     .fetch_one(db)
     .await?;
     let lines = sqlx::query_as::<_, PoLine>(
-        "SELECT id,po_id,product_id,qty,unit_cost_cents,received_qty FROM purchase_order_lines WHERE po_id=$1",
+        "SELECT id,po_id,product_id,qty,unit_cost_cents,received_qty FROM purchase_order_lines WHERE po_id=$1 AND business_id=$2",
     )
-    .bind(id)
+    .bind(id).bind(business_id)
     .fetch_all(db)
     .await?;
     let total_cents = lines.iter().try_fold(0_i64, |sum, line| {
@@ -103,13 +103,13 @@ pub async fn create(
         Some(id) => id,
         None => sqlx::query_scalar(
             "SELECT COALESCE((SELECT branch_id FROM users WHERE id=$1),
-                             (SELECT MIN(branch_id) FROM user_branch_memberships WHERE user_id=$1),
-                             (SELECT MIN(id) FROM branches WHERE active))"
-        ).bind(me.id).fetch_one(&mut *tx).await?,
+                             (SELECT MIN(branch_id) FROM user_branch_memberships WHERE user_id=$1 AND business_id=$2),
+                             (SELECT MIN(id) FROM branches WHERE active AND business_id=$2))"
+        ).bind(me.id).bind(me.business_id).fetch_one(&mut *tx).await?,
     };
     let branch_active: bool = sqlx::query_scalar(
-        "SELECT EXISTS(SELECT 1 FROM branches WHERE id=$1 AND active)"
-    ).bind(branch_id).fetch_one(&mut *tx).await?;
+        "SELECT EXISTS(SELECT 1 FROM branches WHERE id=$1 AND active AND business_id=$2)"
+    ).bind(branch_id).bind(me.business_id).fetch_one(&mut *tx).await?;
     if !branch_active {
         return Err(AppError::BadRequest("branch does not exist or is inactive".into()));
     }
@@ -141,7 +141,7 @@ pub async fn create(
     )
     .await?;
     tx.commit().await?;
-    Ok(Json(load(&db, id).await?))
+    Ok(Json(load(&db, id, me.business_id).await?))
 }
 
 pub async fn list(
@@ -150,13 +150,14 @@ pub async fn list(
 ) -> Result<Json<Vec<Po>>> {
     let rows = sqlx::query_as::<_, Po>(
         "SELECT id,supplier_id,branch_id,status,created_at,received_at FROM purchase_orders po
-         WHERE ($1 IN ('business_owner','administrator','admin')
-            OR EXISTS (SELECT 1 FROM user_branch_memberships mb WHERE mb.user_id=$2 AND mb.branch_id=po.branch_id)
-            OR EXISTS (SELECT 1 FROM users u WHERE u.id=$2 AND u.branch_id=po.branch_id))
+         WHERE po.business_id=$3 AND ($1 IN ('business_owner','administrator','admin')
+            OR EXISTS (SELECT 1 FROM user_branch_memberships mb WHERE mb.user_id=$2 AND mb.branch_id=po.branch_id AND mb.business_id=$3)
+            OR EXISTS (SELECT 1 FROM users u WHERE u.id=$2 AND u.branch_id=po.branch_id AND u.business_id=$3))
          ORDER BY id DESC",
     )
     .bind(user.role.as_str())
     .bind(user.id)
+    .bind(user.business_id)
     .fetch_all(&db)
     .await?;
     Ok(Json(rows))
@@ -168,8 +169,8 @@ pub async fn get_one(
     Path(id): Path<i64>,
 ) -> Result<Json<PoDetail>> {
     let branch_id: Option<i64> = sqlx::query_as::<_, (Option<i64>,)>(
-        "SELECT branch_id FROM purchase_orders WHERE id=$1"
-    ).bind(id).fetch_optional(&db).await?
+        "SELECT branch_id FROM purchase_orders WHERE id=$1 AND business_id=$2"
+    ).bind(id).bind(user.business_id).fetch_optional(&db).await?
       .ok_or_else(|| AppError::NotFound("purchase order not found".into()))?.0;
     if let Some(branch_id) = branch_id {
         let mut conn = db.acquire().await?;
@@ -177,7 +178,7 @@ pub async fn get_one(
     } else if !matches!(user.role, crate::auth::Role::BusinessOwner | crate::auth::Role::Administrator | crate::auth::Role::Admin) {
         return Err(AppError::Forbidden);
     }
-    Ok(Json(load(&db, id).await?))
+    Ok(Json(load(&db, id, user.business_id).await?))
 }
 
 #[derive(Deserialize)]
@@ -204,23 +205,23 @@ pub async fn receive(
     let mut tx = db.begin().await?;
     crate::idempotency::once(&mut tx, me.id, &idem).await?;
     let order_branch: Option<i64> = sqlx::query_as::<_, (Option<i64>,)>(
-        "SELECT branch_id FROM purchase_orders WHERE id=$1 FOR UPDATE"
-    ).bind(id).fetch_optional(&mut *tx).await?
+        "SELECT branch_id FROM purchase_orders WHERE id=$1 AND business_id=$2 FOR UPDATE"
+    ).bind(id).bind(me.business_id).fetch_optional(&mut *tx).await?
       .ok_or_else(|| AppError::NotFound("purchase order not found".into()))?.0;
     let branch_id = match req.branch_id.or(order_branch) {
         Some(id) => id,
         None => sqlx::query_scalar(
             "SELECT COALESCE((SELECT branch_id FROM users WHERE id=$1),
-                             (SELECT MIN(branch_id) FROM user_branch_memberships WHERE user_id=$1),
-                             (SELECT MIN(id) FROM branches WHERE active))"
-        ).bind(me.id).fetch_one(&mut *tx).await?,
+                             (SELECT MIN(branch_id) FROM user_branch_memberships WHERE user_id=$1 AND business_id=$2),
+                             (SELECT MIN(id) FROM branches WHERE active AND business_id=$2))"
+        ).bind(me.id).bind(me.business_id).fetch_one(&mut *tx).await?,
     };
     if order_branch.is_some_and(|existing| existing != branch_id) {
         return Err(AppError::Conflict("purchase order belongs to a different branch".into()));
     }
     let branch_active: bool = sqlx::query_scalar(
-        "SELECT EXISTS(SELECT 1 FROM branches WHERE id=$1 AND active)"
-    ).bind(branch_id).fetch_one(&mut *tx).await?;
+        "SELECT EXISTS(SELECT 1 FROM branches WHERE id=$1 AND active AND business_id=$2)"
+    ).bind(branch_id).bind(me.business_id).fetch_one(&mut *tx).await?;
     if !branch_active {
         return Err(AppError::BadRequest("branch does not exist or is inactive".into()));
     }
@@ -231,9 +232,9 @@ pub async fn receive(
     }
 
     let status: String = sqlx::query_scalar(
-        "SELECT status FROM purchase_orders WHERE id=$1"
+        "SELECT status FROM purchase_orders WHERE id=$1 AND business_id=$2"
     )
-    .bind(id)
+    .bind(id).bind(me.business_id)
     .fetch_one(&mut *tx)
     .await?;
     if status != "open" && status != "partially_received" {
@@ -241,9 +242,9 @@ pub async fn receive(
     }
 
     let lines = sqlx::query_as::<_, PoLine>(
-        "SELECT id,po_id,product_id,qty,unit_cost_cents,received_qty FROM purchase_order_lines WHERE po_id=$1 ORDER BY id FOR UPDATE"
+        "SELECT id,po_id,product_id,qty,unit_cost_cents,received_qty FROM purchase_order_lines WHERE po_id=$1 AND business_id=$2 ORDER BY id FOR UPDATE"
     )
-    .bind(id)
+    .bind(id).bind(me.business_id)
     .fetch_all(&mut *tx)
     .await?;
 
@@ -365,5 +366,5 @@ pub async fn receive(
     )
     .await?;
     tx.commit().await?;
-    Ok(Json(load(&db, id).await?))
+    Ok(Json(load(&db, id, me.business_id).await?))
 }
