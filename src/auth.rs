@@ -230,7 +230,7 @@ pub async fn require(
     );
     // A session is valid until it expires (12 h) or has been idle too long; `stale` = last activity is old enough to refresh.
     let row: Option<(i64, String, String, i64, bool)> = sqlx::query_as(
-        "SELECT u.id, u.username, u.role, u.business_id, (s.last_seen < now() - make_interval(secs => $3)) FROM sessions s JOIN users u ON u.id = s.user_id WHERE s.token_hash = $1 AND s.expires_at > now() AND s.last_seen > now() - make_interval(secs => $2) AND u.active")
+        "SELECT u.id, u.username, u.role, u.business_id, (s.last_seen < now() - make_interval(secs => $3)) FROM sessions s JOIN users u ON u.id = s.user_id JOIN businesses b ON b.id=u.business_id WHERE b.status='active' AND s.token_hash = $1 AND s.expires_at > now() AND s.last_seen > now() - make_interval(secs => $2) AND u.active")
         .bind(token_hash(token)).bind(idle).bind(touch).fetch_optional(&db).await?;
     let (id, username, role_s, business_id, stale) = row.ok_or(AppError::Unauthorized)?;
     if stale {
