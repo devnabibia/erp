@@ -86,6 +86,7 @@ impl Role {
         let get = *method == axum::http::Method::GET;
         let write = !get;
         let manager = matches!(self, BusinessOwner | Administrator | Manager | Admin);
+        let business_admin = matches!(self, BusinessOwner | Administrator | Admin);
         let accountant = matches!(self, BusinessOwner | Administrator | Accountant);
         let stock_operator = matches!(self, BusinessOwner | Administrator | Manager | Admin | Storekeeper);
         let sales = matches!(self, BusinessOwner | Administrator | Manager | Admin | Salesperson | Cashier);
@@ -868,6 +869,8 @@ mod tests {
         assert!(!Role::Salesperson.can_access(Role::Manager, &Method::POST, "/till/sessions/12/force-close"));
         assert!(Role::Manager.can_access(Role::Manager, &Method::POST, "/till/sessions/12/force-close"));
         assert!(!Role::Storekeeper.can_access(Role::Manager, &Method::POST, "/branches"));
+        assert!(!Role::Manager.can_access(Role::Manager, &Method::POST, "/branches"));
+        assert!(Role::BusinessOwner.can_access(Role::Manager, &Method::POST, "/branches"));
         assert!(!Role::Salesperson.can_access(Role::Manager, &Method::POST, "/sales/12/returns"));
     }
 
