@@ -56,4 +56,19 @@ active = request(f"/platform/businesses/{business_id}/status", "PATCH",
 if active.get("status") != "active":
     raise SystemExit(f"business reactivation failed: {active!r}")
 
-print("PASS: platform login, Super Admin identity, business directory and audited status controls")
+# Unknown usernames receive the same password-hash work and are throttled after five failures.
+for _ in range(5):
+    try:
+        request("/platform/login", "POST", {"username": "unknown-ci-admin", "password": "wrong-password"})
+        raise SystemExit("invalid platform login unexpectedly succeeded")
+    except urllib.error.HTTPError as exc:
+        if exc.code != 401:
+            raise SystemExit(f"unexpected failed-login status: {exc.code}")
+try:
+    request("/platform/login", "POST", {"username": "unknown-ci-admin", "password": "wrong-password"})
+    raise SystemExit("platform login throttle did not activate")
+except urllib.error.HTTPError as exc:
+    if exc.code != 429:
+        raise SystemExit(f"expected 429 after repeated failures, got {exc.code}")
+
+print("PASS: platform login, identity, business controls, audit events and login throttling")
