@@ -35,6 +35,9 @@ table{width:100%;border-collapse:collapse}th,td{text-align:left;padding:13px 10p
 <div class="headrow"><div><h1 style="margin:0 0 5px">Businesses</h1><div class="muted">View platform tenants and manage account status.</div></div><button id="refresh" class="secondary">Refresh list</button></div>
 <div class="tablewrap"><table><thead><tr><th>Business</th><th>ID</th><th>Status</th><th>Created</th><th>Controls</th></tr></thead><tbody id="businessRows"></tbody></table></div>
 <div id="messageDash" role="status"></div>
+<div class="headrow" style="margin-top:34px"><div><h2 style="margin:0 0 5px">Platform audit history</h2><div class="muted">Latest 100 Super Admin actions.</div></div><button id="refreshAudit" class="secondary">Refresh audit</button></div>
+<div class="tablewrap"><table><thead><tr><th>Time (UTC)</th><th>Administrator</th><th>Action</th><th>Target</th><th>Details</th></tr></thead><tbody id="auditRows"></tbody></table></div>
+<div id="auditMessage" class="muted" role="status"></div>
 </section>
 </main>
 <script src="/platform.js" defer></script>
