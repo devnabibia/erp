@@ -78,6 +78,7 @@ pub async fn summary(
                     SELECT p.name, SUM(sl.qty)::BIGINT AS units,
                            SUM(sl.qty * sl.unit_price_cents)::BIGINT AS revenue_cents
                     FROM sale_lines sl JOIN products p ON p.id=sl.product_id
+                    WHERE s.business_id=$2 AND p.business_id=$2
                     GROUP BY p.id ORDER BY 2 DESC LIMIT 5
                 ) top
             ), '[]'::jsonb),
@@ -104,7 +105,6 @@ pub async fn summary(
                         (SELECT id FROM selected_branch) IS NULL
                         OR m.branch_id=(SELECT id FROM selected_branch)
                      ) AND m.business_id=$2
-                     )
                     WHERE p.active AND p.business_id=$2
                     GROUP BY p.id
                     HAVING COALESCE(SUM(m.qty),0) <= p.reorder_level
