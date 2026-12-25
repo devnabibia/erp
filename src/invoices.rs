@@ -84,9 +84,10 @@ pub async fn add_payment(State(db): State<Db>, Extension(me): Extension<AuthUser
     let reference = req.reference.map(|s| s.trim().chars().take(120).collect::<String>()).filter(|s| !s.is_empty());
     let mut tx = db.begin().await?;
     crate::idempotency::once(&mut tx, me.id, &idem).await?;
-    let locked: Option<i64> = sqlx::query_scalar("SELECT i.id FROM invoices i JOIN sales s ON s.id=i.sale_id WHERE i.id=$1 FOR UPDATE")
+    let branch_id: Option<i64> = sqlx::query_scalar("SELECT s.branch_id FROM invoices i JOIN sales s ON s.id=i.sale_id WHERE i.id=$1 FOR UPDATE")
         .bind(id).fetch_optional(&mut *tx).await?;
-    if locked.is_none() { return Err(AppError::NotFound("invoice not found".into())); }
+    let branch_id = branch_id.ok_or_else(|| AppError::NotFound("invoice not found".into()))?;
+    crate::auth::ensure_branch_access(&mut *tx, &me, branch_id).await?;
     let paid: i64 = sqlx::query_scalar("SELECT COALESCE(SUM(amount_cents),0)::BIGINT FROM invoice_payments WHERE invoice_id=$1")
         .bind(id).fetch_one(&mut *tx).await?;
     let total: i64 = sqlx::query_scalar("SELECT total_cents FROM invoices WHERE id=$1").bind(id).fetch_one(&mut *tx).await?;
@@ -96,7 +97,7 @@ pub async fn add_payment(State(db): State<Db>, Extension(me): Extension<AuthUser
     let balance = (total - paid - credited).max(0);
     if req.amount_cents > balance { return Err(AppError::BadRequest(format!("payment exceeds outstanding balance of {balance} cents"))); }
     let cash_session_id = if req.payment_method == "cash" {
-        Some(crate::till::open_session_id_shared(&mut tx, me.id).await?
+        Some(crate::till::open_session_id_for_branch_shared(&mut tx, me.id, branch_id).await?
             .ok_or_else(|| AppError::Conflict("open a till before recording a cash invoice payment".into()))?)
     } else { None };
     let payment_id: i64 = sqlx::query_scalar(
