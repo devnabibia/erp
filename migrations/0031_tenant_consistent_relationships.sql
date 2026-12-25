@@ -30,6 +30,8 @@ BEGIN
     ('users','branches','branch_id','id','users_branch_tenant_fk'),
     ('stock_movements','products','product_id','id','stock_movements_product_tenant_fk'),
     ('stock_movements','branches','branch_id','id','stock_movements_branch_tenant_fk'),
+    ('stock_balances','products','product_id','id','stock_balances_product_tenant_fk'),
+    ('stock_balances','branches','branch_id','id','stock_balances_branch_tenant_fk'),
     ('stock_transfers','branches','from_branch_id','id','stock_transfers_from_tenant_fk'),
     ('stock_transfers','branches','to_branch_id','id','stock_transfers_to_tenant_fk'),
     ('stock_transfers','users','created_by','id','stock_transfers_user_tenant_fk'),
