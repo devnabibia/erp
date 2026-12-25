@@ -57,9 +57,15 @@ fn error(status: StatusCode, message: &'static str) -> Response {
 }
 
 async fn bootstrap_admin(db: &PgPool) -> anyhow::Result<()> {
+    let mut tx = db.begin().await?;
+    sqlx::query("SELECT pg_advisory_xact_lock(hashtext('platform.bootstrap_admin'))")
+        .execute(&mut *tx).await?;
     let count: i64 = sqlx::query_scalar("SELECT count(*) FROM platform.admins")
-        .fetch_one(db).await?;
-    if count > 0 { return Ok(()); }
+        .fetch_one(&mut *tx).await?;
+    if count > 0 {
+        tx.commit().await?;
+        return Ok(());
+    }
 
     let username = std::env::var("PLATFORM_BOOTSTRAP_USERNAME")
         .map_err(|_| anyhow::anyhow!("set PLATFORM_BOOTSTRAP_USERNAME for first platform-admin bootstrap"))?;
@@ -70,7 +76,8 @@ async fn bootstrap_admin(db: &PgPool) -> anyhow::Result<()> {
     }
     let password_hash = hash_password(&password)?;
     sqlx::query("INSERT INTO platform.admins(username,password_hash) VALUES($1,$2)")
-        .bind(username.trim()).bind(password_hash).execute(db).await?;
+        .bind(username.trim()).bind(password_hash).execute(&mut *tx).await?;
+    tx.commit().await?;
     println!("Bootstrapped the initial platform administrator");
     Ok(())
 }
