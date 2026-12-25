@@ -174,6 +174,14 @@ pub async fn create_account(
         return Err(AppError::BadRequest("account_type must be asset, liability, equity, income or expense".into()));
     }
     let mut tx = db.begin().await?;
+    if let Some(parent_id) = req.parent_id {
+        let parent_exists: bool = sqlx::query_scalar(
+            "SELECT EXISTS(SELECT 1 FROM gl_accounts WHERE id=$1 AND business_id=$2)"
+        ).bind(parent_id).bind(me.business_id).fetch_one(&mut *tx).await?;
+        if !parent_exists {
+            return Err(AppError::BadRequest("parent account does not exist in this business".into()));
+        }
+    }
     let row = sqlx::query_as::<_, Account>(
         "INSERT INTO gl_accounts(business_id,code,name,account_type,parent_id)
          VALUES($1,$2,$3,$4,$5)
