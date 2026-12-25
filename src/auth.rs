@@ -71,7 +71,7 @@ impl Role {
 
     /// Compatibility policy for the existing route groups. Fine-grained
     /// module permissions are split out in a subsequent routing change.
-    fn allows(self, minimum: Role) -> bool {
+    pub(crate) fn allows(self, minimum: Role) -> bool {
         match minimum {
             Role::Cashier => matches!(
                 self,
