@@ -176,7 +176,7 @@ function loadHeldCarts(){
     heldCarts=Array.isArray(parsed)?parsed.filter(h=>h&&Number.isSafeInteger(h.id)&&Number.isSafeInteger(h.branch_id)&&Array.isArray(h.lines)&&h.lines.every(l=>Number.isSafeInteger(l.id)&&Number.isSafeInteger(l.qty)&&l.qty>0)):[];
   }catch(e){heldCarts=[];}
 }
-const isMgr=()=>rank[role]>=2;
+const isMgr=()=>!!rank[role];
 
 function toast(m,bad){if(!m)return;const d=document.createElement('div');d.className='toast'+(bad?' bad':'');d.textContent=m;$('#toasts').append(d);setTimeout(()=>d.remove(),3500)}
 // A POST that got no clear answer keeps its key for 2 minutes, so pressing the button again cannot record it twice.
@@ -256,7 +256,7 @@ function finishLogin(r,u){
   appView('pos');
 }
 
-const tabs=[['dash','Overview',2,dash],['pos','POS',1,pos],['tx','Transactions',1,transactions],['till','Shifts',1,till],['stock','Stock',1,stockV],['branches','Branches',2,branchesV],['buy','Purchasing',2,buy],['expenses','Expenses',2,expensesV],['ret','Returns',2,ret],['contacts','Contacts',2,contacts],['users','Users',3,usersV],['audit','Audit',3,auditV],['acct','Account',1,acct],['reports','Reports',2,reportsV]];
+const tabs=[['dash','Overview',1,dash],['pos','POS',1,pos],['tx','Transactions',1,transactions],['till','Shifts',1,till],['stock','Stock',1,stockV],['branches','Branches',1,branchesV],['buy','Purchasing',1,buy],['expenses','Expenses',1,expensesV],['ret','Returns',1,ret],['contacts','Contacts',1,contacts],['users','Users',1,usersV],['audit','Audit',1,auditV],['acct','Account',1,acct],['reports','Reports',1,reportsV]];
 function appView(initialTab='pos'){
   loadHeldCarts();
   $('#app').innerHTML=`<header><div class="brand-lockup"><span class="brand-mark" aria-hidden="true">N</span><span class="brand-name"><strong>Nabibia One</strong></span></div><nav id="nav" aria-label="Main navigation"></nav><span class="who">${esc(user)} · ${esc(role)}</span><button class="ghost" id="out" type="button">Sign out</button></header><main id="view"></main><footer class="brand-footer">developed by <b>Nabibia Systems</b></footer>`;
@@ -1015,7 +1015,7 @@ async function ownerApi(path,body){
   return j;
 }
 function ownerLogin(){
-  $('#app').innerHTML=`<form class="card login" id="of"><h3>Platform owner</h3><label>Username<input id="ou" autocomplete="username" required></label><label>Password<input id="op" type="password" autocomplete="current-password" required></label><button class="pri">Sign in</button></form>`;
+  $('#app').innerHTML=`<form class="card login" id="of"><h3>Super admin</h3><label>Username<input id="ou" autocomplete="username" required></label><label>Password<input id="op" type="password" autocomplete="current-password" required></label><button class="pri">Sign in</button></form>`;
   $('#of').onsubmit=async e=>{e.preventDefault();try{const r=await ownerApi('login',{username:$('#ou').value,password:$('#op').value});ownerToken=r.token;sessionStorage.setItem('ot',ownerToken);ownerView()}catch(x){toast(x.message,1)}};
 }
 async function ownerView(){

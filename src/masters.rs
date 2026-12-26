@@ -26,11 +26,8 @@ pub struct Product {
     active: bool,
 }
 
-/// Cost prices (and so margins) are for managers.
-fn visible_to(user: &AuthUser, mut p: Product) -> Product {
-    if user.role < crate::auth::Role::Manager {
-        p.cost_cents = None;
-    }
+/// Every signed-in user sees the whole product, cost price included.
+fn visible_to(_user: &AuthUser, p: Product) -> Product {
     p
 }
 

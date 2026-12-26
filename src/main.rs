@@ -157,7 +157,7 @@ fn business_router(pool: db::Db, business: &str) -> Router {
         .route("/sales/:id", get(pos::get_one))
         .route_layer(guard(Role::Cashier));
 
-    // Managers: catalogue, purchasing, stock control, reporting.
+    // Catalogue, purchasing, stock control, reporting. Open to every signed-in user.
     let manager = Router::new()
         .route("/products", post(masters::create_product))
         .route("/products/:id", patch(masters::patch_product))
@@ -207,9 +207,9 @@ fn business_router(pool: db::Db, business: &str) -> Router {
         .route("/reports/range", get(reports::range))
         .route("/reports/export/sales.csv", get(reports::sales_csv))
         .route("/reports/export/inventory.csv", get(reports::inventory_csv))
-        .route_layer(guard(Role::Manager));
+        .route_layer(guard(Role::Cashier));
 
-    // Admins: user management.
+    // Users and audit. Open to every signed-in user; only the super admin console is separate.
     let admin = Router::new()
         .route("/users", post(auth::create_user).get(auth::list_users))
         .route("/users/:id/deactivate", post(auth::deactivate_user))
@@ -217,7 +217,7 @@ fn business_router(pool: db::Db, business: &str) -> Router {
         .route("/users/:id/branch", post(auth::set_branch))
         .route("/users/:id/password", post(auth::reset_password))
         .route("/audit", get(audit::list))
-        .route_layer(guard(Role::Admin));
+        .route_layer(guard(Role::Cashier));
 
     let mut public = Router::new()
         .route("/login", post(auth::login))
