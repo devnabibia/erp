@@ -13,6 +13,7 @@ mod limits;
 mod masters;
 mod pos;
 mod password_reset;
+mod platform;
 mod purchasing;
 mod reports;
 mod returns;
@@ -22,6 +23,10 @@ mod supplier_bills;
 mod till;
 
 use auth::Role;
+
+/// The code of the business a router serves.
+#[derive(Clone)]
+pub struct Business(pub String);
 use axum::{
     extract::DefaultBodyLimit,
     middleware::{from_fn, from_fn_with_state},
@@ -117,41 +122,8 @@ async fn shutdown_signal() {
     let _ = tokio::signal::ctrl_c().await;
 }
 
-#[tokio::main]
-async fn main() -> anyhow::Result<()> {
-    if std::env::args().nth(1).as_deref() == Some("migrate") {
-        let url = std::env::var("MIGRATE_DATABASE_URL")
-            .or_else(|_| std::env::var("DATABASE_URL"))
-            .map_err(|_| {
-                anyhow::anyhow!("set MIGRATE_DATABASE_URL (or DATABASE_URL) for `erp migrate`")
-            })?;
-        db::migrate_only(&url).await?;
-        println!("migrations are up to date");
-        if let Ok(app) = std::env::var("APP_DATABASE_URL") {
-            dbtools::grant(&url, &app).await?;
-        }
-        return Ok(());
-    }
-    if std::env::args().nth(1).as_deref() == Some("check") {
-        let url = std::env::var("APP_DATABASE_URL")
-            .or_else(|_| std::env::var("DATABASE_URL"))
-            .map_err(|_| anyhow::anyhow!("set APP_DATABASE_URL or DATABASE_URL"))?;
-        if !dbtools::check(&url).await? {
-            std::process::exit(1);
-        }
-        return Ok(());
-    }
-    let default_url = "postgres://erp:erp@localhost/erp";
-    let url = std::env::var("APP_DATABASE_URL")
-        .or_else(|_| std::env::var("DATABASE_URL"))
-        .unwrap_or_else(|_| default_url.into());
-    if url == default_url {
-        eprintln!("warning: using the built-in development DATABASE_URL (erp:erp); set DATABASE_URL to a real, strong credential");
-    }
-    let pool = db::connect(&url, None).await?;
-    auth::init_dummy_hash();
-    auth::bootstrap_admin(&pool).await?;
-
+/// All the shop routes, bound to one business's database pool.
+fn business_router(pool: db::Db, business: &str) -> Router {
     let guard = |role: Role| from_fn_with_state((pool.clone(), role), auth::require);
 
     // Any signed-in user (cashier and up): POS counter work.
@@ -247,36 +219,96 @@ async fn main() -> anyhow::Result<()> {
         .route("/audit", get(audit::list))
         .route_layer(guard(Role::Admin));
 
-    let app = Router::new()
-        .route(
-            "/",
-            get(|| async { axum::response::Html(security::INDEX_HTML) }),
-        )
-        .route("/health", get(health))
-        .route("/ready", get(ready))
+    let mut public = Router::new()
         .route("/login", post(auth::login))
         .route("/password/forgot", post(password_reset::forgot))
-        .route("/password/reset", post(password_reset::reset))
-        .route("/admin/recovery", post(auth::recover_admin_password))
+        .route("/password/reset", post(password_reset::reset));
+    // The recovery token belongs to the operator's own business. Other clients are reset from the owner console.
+    if business == platform::MAIN {
+        public = public.route("/admin/recovery", post(auth::recover_admin_password));
+    }
+    public
         .merge(staff)
         .merge(manager)
         .merge(admin)
-        .layer(DefaultBodyLimit::max(256 * 1024))
         .layer(from_fn(idempotency::capture))
+        .layer(axum::Extension(Business(business.to_string())))
+        .with_state(pool)
+}
+
+#[tokio::main]
+async fn main() -> anyhow::Result<()> {
+    if std::env::args().nth(1).as_deref() == Some("migrate") {
+        let url = std::env::var("MIGRATE_DATABASE_URL")
+            .or_else(|_| std::env::var("DATABASE_URL"))
+            .map_err(|_| {
+                anyhow::anyhow!("set MIGRATE_DATABASE_URL (or DATABASE_URL) for `erp migrate`")
+            })?;
+        db::migrate_only(&url).await?;
+        platform::migrate_all(&url, std::env::var("APP_DATABASE_URL").ok().as_deref()).await?;
+        println!("migrations are up to date");
+        if let Ok(app) = std::env::var("APP_DATABASE_URL") {
+            dbtools::grant(&url, &app).await?;
+        }
+        return Ok(());
+    }
+    if std::env::args().nth(1).as_deref() == Some("check") {
+        let url = std::env::var("APP_DATABASE_URL")
+            .or_else(|_| std::env::var("DATABASE_URL"))
+            .map_err(|_| anyhow::anyhow!("set APP_DATABASE_URL or DATABASE_URL"))?;
+        if !dbtools::check(&url).await? {
+            std::process::exit(1);
+        }
+        return Ok(());
+    }
+    let default_url = "postgres://erp:erp@localhost/erp";
+    let url = std::env::var("APP_DATABASE_URL")
+        .or_else(|_| std::env::var("DATABASE_URL"))
+        .unwrap_or_else(|_| default_url.into());
+    if url == default_url {
+        eprintln!("warning: using the built-in development DATABASE_URL (erp:erp); set DATABASE_URL to a real, strong credential");
+    }
+    // A transaction-mode pooler hands one server connection to different clients, which breaks schema separation.
+    if url.contains(":6543") {
+        anyhow::bail!("use a direct or session-mode database connection, not the transaction pooler (port 6543)");
+    }
+    let control = db::client_pool(&url, "platform").await?;
+    let main_db = db::connect(&url, None).await?;
+    auth::init_dummy_hash();
+    auth::bootstrap_admin(&main_db).await?;
+    platform::bootstrap_owner(&control)
+        .await
+        .map_err(|e| anyhow::anyhow!("cannot read platform tables (run `erp migrate` first): {e}"))?;
+
+    let owner_url = std::env::var("MIGRATE_DATABASE_URL").ok().or_else(|| {
+        std::env::var("APP_DATABASE_URL").is_err().then(|| url.clone())
+    });
+    let state = std::sync::Arc::new(platform::Platform {
+        control: control.clone(),
+        app_url: url.clone(),
+        owner_url,
+        routers: Default::default(),
+        build: business_router,
+    });
+    let page = || async { axum::response::Html(security::INDEX_HTML) };
+    let app = Router::new()
+        .route("/", get(page))
+        .route("/platform", get(page))
+        .route("/health", get(health))
+        .route("/ready", get(ready).with_state(main_db.clone()))
+        .merge(platform::routes())
+        .fallback(platform::dispatch)
+        .layer(DefaultBodyLimit::max(256 * 1024))
         .layer(from_fn(limits::guard))
         .layer(from_fn(security::headers))
         // Smaller page and lists on slow connections.
         .layer(tower_http::compression::CompressionLayer::new())
-        .with_state(pool.clone());
+        .with_state(state);
 
-    // Expired sessions are useless; delete them hourly so the table stays small.
-    let cleanup_db = pool.clone();
+    // Expired sessions are useless; delete them hourly so the tables stay small.
     tokio::spawn(async move {
         loop {
-            let _ = sqlx::query("DELETE FROM sessions WHERE expires_at < now() OR last_seen < now() - make_interval(secs => $1)")
-                .bind(idle_secs() as f64).execute(&cleanup_db).await;
-            let _ = security::prune(&cleanup_db).await;
-            let _ = sqlx::query("DELETE FROM idempotency_keys WHERE created_at < now() - interval '1 day'").execute(&cleanup_db).await;
+            platform::cleanup(&control, idle_secs()).await;
             tokio::time::sleep(std::time::Duration::from_secs(3600)).await;
         }
     });

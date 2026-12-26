@@ -55,13 +55,13 @@ pub struct Receipt {
 
 const SALE_COLS: &str = "id, customer_id, user_id, subtotal_cents, discount_cents, total_cents, payment_method, created_at";
 
-/// MAX_CASHIER_DISCOUNT_PERCENT (0-100). Unset means no extra limit.
+/// MAX_CASHIER_DISCOUNT_PERCENT (0-100). Unset means cashiers cannot discount.
 fn max_cashier_discount() -> i64 {
     std::env::var("MAX_CASHIER_DISCOUNT_PERCENT")
         .ok()
         .and_then(|v| v.parse().ok())
         .filter(|v| (0..=100).contains(v))
-        .unwrap_or(100)
+        .unwrap_or(0)
 }
 
 async fn load(db: &Db, id: i64) -> Result<Receipt> {
@@ -99,6 +99,10 @@ pub async fn checkout(
     }
     if req.discount_cents < 0 {
         return Err(AppError::BadRequest("discount must be >= 0".into()));
+    }
+
+    if req.payment_method == "credit" && user.role == crate::auth::Role::Cashier {
+        return Err(AppError::BadRequest("credit sales need a manager".into()));
     }
 
     let mut tx = db.begin().await?;

@@ -40,6 +40,7 @@ pub async fn forgot(
     State(db): State<Db>,
     ConnectInfo(peer): ConnectInfo<SocketAddr>,
     headers: HeaderMap,
+    Extension(crate::Business(business)): Extension<crate::Business>,
     Json(b): Json<EmailBody>,
 ) -> Result<Json<Value>> {
     let email = b.email.trim().to_lowercase();
@@ -57,7 +58,7 @@ pub async fn forgot(
     // Per address, silently: stops someone filling a victim's inbox.
     if crate::security::allow(&db, &format!("fp-mail:{email}"), 3).await? {
         tokio::spawn(async move {
-            if send_reset(&db, &email, &base, &key).await.is_err() {
+            if send_reset(&db, &email, &base, &key, &business).await.is_err() {
                 eprintln!("password reset email could not be sent; check the database and Resend settings");
             }
         });
@@ -65,7 +66,7 @@ pub async fn forgot(
     Ok(Json(json!({"ok":true,"message":"If that email belongs to an active account, a reset link has been sent."})))
 }
 
-async fn send_reset(db: &Db, email: &str, base: &str, key: &str) -> Result<()> {
+async fn send_reset(db: &Db, email: &str, base: &str, key: &str, business: &str) -> Result<()> {
     let user: Option<(i64, String)> =
         sqlx::query_as("SELECT id,username FROM users WHERE lower(email)=$1 AND active=TRUE")
             .bind(email)
@@ -87,7 +88,7 @@ async fn send_reset(db: &Db, email: &str, base: &str, key: &str) -> Result<()> {
         .execute(&mut *tx)
         .await?;
     tx.commit().await?;
-    let link = format!("{}/?reset={}", base.trim_end_matches('/'), token);
+    let link = format!("{}/?b={}&reset={}", base.trim_end_matches('/'), business, token);
     let response = mail_client()
         .post("https://api.resend.com/emails")
         .bearer_auth(key)

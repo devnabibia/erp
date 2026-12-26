@@ -33,6 +33,73 @@ fn app_pool() -> PgPoolOptions {
 
 /// Creates the `erp` schema if needed, then applies pending migrations inside it.
 /// Every migration path goes through here so tables always land where the app looks for them.
+/// The migrations as they apply to a client schema: some of them name "erp" outright.
+fn migrator_for(schema: &str) -> sqlx::migrate::Migrator {
+    let mut m = sqlx::migrate!("./migrations");
+    if schema != "erp" {
+        let changed = m
+            .migrations
+            .iter()
+            .map(|x| {
+                let sql = x
+                    .sql
+                    .replace("erp.", &format!("{schema}."))
+                    .replace("pg_catalog, erp", &format!("pg_catalog, {schema}"));
+                sqlx::migrate::Migration::new(x.version, x.description.clone(), x.migration_type, sql.into(), x.no_tx)
+            })
+            .collect::<Vec<_>>();
+        m.migrations = changed.into();
+    }
+    m
+}
+
+/// Creates and updates one client's schema. `schema` must already be validated.
+pub async fn migrate_schema(url: &str, schema: &str) -> anyhow::Result<()> {
+    let path = schema.to_string();
+    let pool = PgPoolOptions::new()
+        .max_connections(1)
+        .after_connect(move |conn, _| {
+            let sql = format!("SET search_path TO {path}");
+            Box::pin(async move {
+                sqlx::query(&sql).execute(conn).await?;
+                Ok(())
+            })
+        })
+        .connect(url)
+        .await?;
+    sqlx::query(&format!("CREATE SCHEMA IF NOT EXISTS {schema}")).execute(&pool).await?;
+    migrator_for(schema).run(&pool).await?;
+    pool.close().await;
+    Ok(())
+}
+
+/// A small pool pinned to one schema, so a connection is never shared between clients.
+/// Idle clients hold no connections.
+pub async fn client_pool(url: &str, schema: &str) -> anyhow::Result<Db> {
+    let main = schema == "erp";
+    let per_client = std::env::var("CLIENT_DB_MAX_CONNECTIONS").ok().and_then(|v| v.parse().ok()).filter(|n| *n > 0).unwrap_or(3);
+    let path = schema.to_string();
+    Ok(PgPoolOptions::new()
+        .max_connections(if main { max_connections() } else { per_client })
+        .acquire_timeout(std::time::Duration::from_secs(8))
+        .idle_timeout(Some(std::time::Duration::from_secs(60)))
+        .after_connect(move |conn, _| {
+            let path = format!("SET search_path TO {path}");
+            Box::pin(async move {
+                for sql in [
+                    path.as_str(),
+                    "SET statement_timeout = '20s'",
+                    "SET lock_timeout = '10s'",
+                    "SET idle_in_transaction_session_timeout = '30s'",
+                ] {
+                    sqlx::query(sql).execute(&mut *conn).await?;
+                }
+                Ok(())
+            })
+        })
+        .connect_lazy(url)?)
+}
+
 async fn migrate_in_erp(pool: &PgPool) -> anyhow::Result<()> {
     // Check first: CREATE SCHEMA IF NOT EXISTS needs CREATE on the database even when the schema exists.
     let exists: bool =

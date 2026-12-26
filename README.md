@@ -4,7 +4,7 @@
 
 Nabibia One is a shop-management system built with Rust, Axum, SQLx and PostgreSQL. It includes point of sale, branch-aware stock, purchasing, returns, staff shifts, cash tills, expenses, customer invoices, supplier bills, audit history and management reports.
 
-**Deployment model:** one business per database/installation. Do not put unrelated shops into the same live database until tenant isolation is implemented. For separate customers, provision separate databases and app deployments.
+**Deployment model:** one deployment serves several client businesses, each in its own PostgreSQL schema. See *Platform owner and clients* below.
 
     docker compose up -d                       # local Postgres (or use your own)
     DATABASE_URL=postgres://owner:pass@localhost/erp cargo run -- migrate
@@ -36,6 +36,15 @@ on-hand = SUM(qty). Purchases, sales, returns and adjustments all write to it, i
 | Supplier bills | `POST/GET /supplier-bills`, `GET /supplier-bills/:id`, `POST /supplier-bills/:id/payments` (manager) |
 | Audit (admin) | `GET /audit?from=&to=&action=&entity=&username=&before=&limit=` (newest first; paged with `next_before`) |
 | Reports (manager) | `GET /reports/summary`, `GET /reports/range?from=&to=&branch_id=`, `GET /reports/export/sales.csv?from=&to=&branch_id=`, `GET /reports/export/inventory.csv?branch_id=` |
+
+## Platform owner and clients
+
+- Set `PLATFORM_OWNER_PASSWORD` once, start the app, and open `/platform` (username `owner`) to add, deactivate and reactivate clients.
+- The existing business is client `main` (schema `erp`). Staff of other clients enter their business code when signing in; API clients send it as `X-Business`.
+- Adding a client needs `MIGRATE_DATABASE_URL` on the running server. `erp migrate` upgrades every client.
+- Use a direct or session-mode database connection. A transaction pooler breaks schema separation.
+- All clients share one runtime database role, so separation relies on the application. Each active client can use up to `CLIENT_DB_MAX_CONNECTIONS` (default 3) connections.
+- `erp check` covers only `main`. Admin recovery tokens apply only to `main`; reset other admins from `/platform`.
 
 ## Capacity
 

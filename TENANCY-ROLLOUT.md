@@ -1,3 +1,5 @@
+> **Update:** the app now uses one schema per client in a shared database (see the README). The plan below describes the earlier separate-database approach.
+
 # Tenant isolation and customer provisioning
 
 ## Current production boundary
