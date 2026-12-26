@@ -211,7 +211,7 @@ async function loginRequest(body){
 function signOut(){posCache=null;stockCache.clear();token=role=user=null;sessionStorage.clear();cart=[];loginView()}
 
 function loginView(){
-  $('#app').innerHTML=`<div class="login-layout"><section class="login-hero" aria-label="Nabibia One introduction"><div class="brand-lockup login-brand"><span class="brand-mark" aria-hidden="true">N</span><span class="brand-name"><strong>Nabibia One</strong></span></div><h1>Know your stock.<span>Grow your business.</span></h1><dl class="roles"><div><dt>Admin</dt><dd>Everything a manager does, plus manages staff accounts and sees the audit log.</dd></div><div><dt>Manager</dt><dd>Runs stock, purchasing, returns, expenses, invoices and reports.</dd></div><div><dt>Cashier</dt><dd>Sells, issues receipts and runs their own shift and till. No credit sales or cash payouts.</dd></div></dl></section><div class="card login"><h3>Sign in</h3><form id="lf">
+  $('#app').innerHTML=`<div class="login-layout"><section class="login-hero" aria-label="Nabibia One introduction"><div class="brand-lockup login-brand"><span class="brand-mark" aria-hidden="true">N</span><span class="brand-name"><strong>Nabibia One</strong></span></div><h1>Know your stock.<span>Grow your business.</span></h1></section><div class="card login"><h3>Sign in</h3><form id="lf">
   <label>Business code<input id="lb" autocomplete="organization" autocapitalize="none" placeholder="leave blank for main"></label>
   <label>Username<input id="lu" autocomplete="username" required></label>
   <label>Password<input id="lp" type="password" autocomplete="current-password" required></label>
