@@ -94,8 +94,8 @@ If any check fails, stop, preserve logs, fix the branch, and repeat the staging 
 
 - Branch: `feature/official-user-roles`
 - PR: #56 (open; not merged)
-- Latest branch commit before this checklist refresh: `df65b757bdf553f0e3564d4f36266c17c1ba5405`
-- CI: passed for `df65b75`.
+- Latest branch commit: `4d31237029b602972555ce05772971a8e0e4dd06`
+- CI: Rust CI passed for the latest branch commit (GitHub Actions run `51836337568`, completed successfully).
 - Production database: latest verified migration is version 26; versions 27–37 have not been applied.
 - Staging restore and real-data migration validation: not yet performed; a recent production backup/export is required.
 - Platform control plane: code and CI tests exist, but separate Render deployment is not complete.
