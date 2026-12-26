@@ -23,3 +23,9 @@ REVOKE ALL ON erp._sqlx_migrations FROM :"app";
 
 -- Stock balances are maintained only by the trigger on stock_movements.
 REVOKE INSERT, UPDATE, DELETE, TRUNCATE ON erp.stock_balances FROM :"app";
+
+-- Platform owner and client list. The platform audit trail is append-only.
+GRANT USAGE ON SCHEMA platform TO :"app";
+GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA platform TO :"app";
+GRANT USAGE ON ALL SEQUENCES IN SCHEMA platform TO :"app";
+REVOKE UPDATE, DELETE, TRUNCATE ON platform.audit FROM :"app";
