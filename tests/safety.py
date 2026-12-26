@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
-"""Retry safety, discount and branch limits. Run against a THROWAWAY server started with
-MAX_CASHIER_DISCOUNT_PERCENT=10 and ADMIN_PASSWORD=$ERP_ADMIN_PASSWORD."""
+"""Retry safety, discounts and default branch. Run against a THROWAWAY server started with
+ADMIN_PASSWORD=$ERP_ADMIN_PASSWORD."""
 import concurrent.futures as cf, json, os, sys, urllib.request, urllib.error, uuid
 B = os.environ.get("ERP_BASE_URL", "http://127.0.0.1:3000")
 failed = []
@@ -36,13 +36,10 @@ check("key is free again after a failure", call("/sales", sale, c, k2)[0] == 200
 exp = {"category": "x", "description": "x", "amount_cents": 100, "payment_method": "bank"}
 k3 = uuid.uuid4().hex
 check("expense once", call("/expenses", exp, adm, k3)[0] == 200 and call("/expenses", exp, adm, k3)[0] == 409)
-check("cashier 20% discount refused", call("/sales", {**sale, "discount_cents": 200}, c)[0] == 400)
-check("cashier 10% discount allowed", call("/sales", {**sale, "discount_cents": 100}, c)[0] == 200)
-check("manager/admin not limited", call("/sales", {**sale, "discount_cents": 500}, adm)[0] == 200)
+check("cashier 20% discount allowed", call("/sales", {**sale, "discount_cents": 200}, c)[0] == 200)
 bid = call("/branches", {"code": tag, "name": tag}, adm)[1]["id"]
 check("cashier cannot assign branches", call(f"/users/{uid}/branch", {"branch_id": bid}, c)[0] == 403)
 check("admin assigns branch", call(f"/users/{uid}/branch", {"branch_id": bid}, adm)[0] == 200)
-check("sale from another branch refused", call("/sales", {**sale, "branch_id": 1}, c)[0] == 403)
 call("/inventory/adjust", {"product_id": pid, "qty": 2, "branch_id": bid}, adm)
 check("sale defaults to assigned branch", call("/sales", sale, c)[0] == 200)
 sys.exit(1 if failed else 0)

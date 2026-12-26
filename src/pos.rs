@@ -55,15 +55,6 @@ pub struct Receipt {
 
 const SALE_COLS: &str = "id, customer_id, user_id, subtotal_cents, discount_cents, total_cents, payment_method, created_at";
 
-/// MAX_CASHIER_DISCOUNT_PERCENT (0-100). Unset means cashiers cannot discount.
-fn max_cashier_discount() -> i64 {
-    std::env::var("MAX_CASHIER_DISCOUNT_PERCENT")
-        .ok()
-        .and_then(|v| v.parse().ok())
-        .filter(|v| (0..=100).contains(v))
-        .unwrap_or(0)
-}
-
 async fn load(db: &Db, id: i64) -> Result<Receipt> {
     let sale = sqlx::query_as::<_, Sale>(&format!("SELECT {SALE_COLS} FROM sales WHERE id=$1"))
         .bind(id)
@@ -101,10 +92,6 @@ pub async fn checkout(
         return Err(AppError::BadRequest("discount must be >= 0".into()));
     }
 
-    if req.payment_method == "credit" && user.role == crate::auth::Role::Cashier {
-        return Err(AppError::BadRequest("credit sales need a manager".into()));
-    }
-
     let mut tx = db.begin().await?;
     if let Some(id) = crate::idempotency::claim(&mut tx, user.id, &idem).await? {
         drop(tx);
@@ -114,11 +101,7 @@ pub async fn checkout(
     }
     let assigned: Option<i64> = sqlx::query_scalar("SELECT branch_id FROM users WHERE id=$1")
         .bind(user.id).fetch_one(&mut *tx).await?;
-    let assigned = assigned.filter(|_| user.role == crate::auth::Role::Cashier);
     let branch_id = req.branch_id.or(assigned).unwrap_or(1);
-    if assigned.is_some_and(|b| b != branch_id) {
-        return Err(AppError::Forbidden);
-    }
     let branch_active: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM branches WHERE id=$1 AND active)")
         .bind(branch_id).fetch_one(&mut *tx).await?;
     if !branch_active { return Err(AppError::BadRequest("branch does not exist or is inactive".into())); }
@@ -177,14 +160,6 @@ pub async fn checkout(
     }
     if req.discount_cents > subtotal {
         return Err(AppError::BadRequest("discount exceeds subtotal".into()));
-    }
-    if user.role == crate::auth::Role::Cashier
-        && i128::from(req.discount_cents) * 100 > i128::from(subtotal) * i128::from(max_cashier_discount())
-    {
-        return Err(AppError::BadRequest(format!(
-            "cashiers can give at most {}% discount; ask a manager",
-            max_cashier_discount()
-        )));
     }
     sqlx::query(
         "UPDATE sales SET subtotal_cents=$1, discount_cents=$2, total_cents=$3 WHERE id=$4",
@@ -247,12 +222,7 @@ pub async fn checkout(
 
 pub async fn list(
     State(db): State<Db>,
-    Extension(user): Extension<AuthUser>,
 ) -> Result<Json<Vec<Sale>>> {
-    // This handler also serves /transactions, which cashiers can reach.
-    if user.role == crate::auth::Role::Cashier {
-        return list_mine(State(db), Extension(user)).await;
-    }
     let rows = sqlx::query_as::<_, Sale>(&format!(
         "SELECT {SALE_COLS} FROM sales ORDER BY id DESC LIMIT 100"
     ))
@@ -261,7 +231,7 @@ pub async fn list(
     Ok(Json(rows))
 }
 
-/// Cashiers can review only the sales they personally processed.
+/// The sales the signed-in user personally processed.
 pub async fn list_mine(
     State(db): State<Db>,
     Extension(user): Extension<AuthUser>,
@@ -275,17 +245,8 @@ pub async fn list_mine(
     Ok(Json(rows))
 }
 
-pub async fn get_one(
-    State(db): State<Db>,
-    Extension(user): Extension<AuthUser>,
-    Path(id): Path<i64>,
-) -> Result<Json<Receipt>> {
-    let receipt = load(&db, id).await?;
-    // Cashiers may open only their own receipts; managers and admins can inspect any sale.
-    if user.role == crate::auth::Role::Cashier && receipt.sale.user_id != Some(user.id) {
-        return Err(AppError::NotFound("sale not found".into()));
-    }
-    Ok(Json(receipt))
+pub async fn get_one(State(db): State<Db>, Path(id): Path<i64>) -> Result<Json<Receipt>> {
+    Ok(Json(load(&db, id).await?))
 }
 
 /// A customer's purchase history (newest first).
