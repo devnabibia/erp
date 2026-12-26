@@ -1,0 +1,12 @@
+FROM rust:1-bookworm AS build
+WORKDIR /app
+COPY . .
+RUN cargo build --release --bin platform
+
+FROM debian:bookworm-slim
+RUN useradd -r -u 10002 platform
+COPY --from=build /app/target/release/platform /usr/local/bin/platform
+USER platform
+ENV PORT=3001
+EXPOSE 3001
+CMD ["platform"]

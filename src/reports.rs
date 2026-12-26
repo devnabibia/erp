@@ -6,7 +6,7 @@ use axum::{
     extract::{Query, State},
     http::header,
     response::IntoResponse,
-    Json,
+    Extension, Json,
 };
 use serde::Deserialize;
 use serde_json::{json, Value};
@@ -21,6 +21,7 @@ pub struct SummaryQ {
 /// can render without follow-up requests.
 pub async fn summary(
     State(db): State<Db>,
+    Extension(me): Extension<crate::auth::AuthUser>,
     Query(q): Query<SummaryQ>,
 ) -> Result<Json<Value>> {
     let summary: Value = sqlx::query_scalar(
@@ -32,8 +33,8 @@ pub async fn summary(
             SELECT p.id, p.cost_cents, p.reorder_level,
                    COALESCE(SUM(m.qty),0)::BIGINT AS on_hand
             FROM products p
-            LEFT JOIN stock_balances m ON m.product_id=p.id
-            WHERE p.active
+            LEFT JOIN stock_balances m ON m.product_id=p.id AND m.business_id=$2
+            WHERE p.active AND p.business_id=$2
             GROUP BY p.id
         ),
         sales_totals AS MATERIALIZED (
@@ -41,16 +42,16 @@ pub async fn summary(
                    COALESCE(SUM(s.total_cents),0)::BIGINT AS revenue_total_cents,
                    COUNT(*) FILTER (WHERE LEFT(s.created_at,10)=today.day)::BIGINT AS sales_today,
                    COALESCE(SUM(s.total_cents) FILTER (WHERE LEFT(s.created_at,10)=today.day),0)::BIGINT AS revenue_today_cents
-            FROM sales s CROSS JOIN today
+            FROM sales s CROSS JOIN today WHERE s.business_id=$2
         ),
         refund_totals AS MATERIALIZED (
             SELECT COALESCE(SUM(r.refund_cents) FILTER (WHERE LEFT(r.created_at,10)=today.day),0)::BIGINT AS refunds_today_cents,
                    COALESCE(SUM(r.refund_cents),0)::BIGINT AS refunds_total_cents
-            FROM sale_returns r CROSS JOIN today
+            FROM sale_returns r CROSS JOIN today WHERE r.business_id=$2
         ),
         selected_branch AS MATERIALIZED (
             SELECT id FROM branches
-            WHERE active AND ($1::BIGINT IS NULL OR id=$1)
+            WHERE active AND business_id=$2 AND ($1::BIGINT IS NULL OR id=$1)
             ORDER BY id LIMIT 1
         )
         SELECT jsonb_build_object(
@@ -68,7 +69,7 @@ pub async fn summary(
             'low_stock_items', (
                 SELECT COALESCE(SUM((on_hand <= reorder_level)::int),0)::BIGINT FROM stock_totals
             ),
-            'open_purchase_orders', (SELECT COUNT(*) FROM purchase_orders WHERE status IN ('open','partially_received')),
+            'open_purchase_orders', (SELECT COUNT(*) FROM purchase_orders WHERE business_id=$2 AND status IN ('open','partially_received')),
             'top_products', COALESCE((
                 SELECT jsonb_agg(jsonb_build_object(
                     'name', name, 'units', units, 'revenue_cents', revenue_cents
@@ -77,6 +78,7 @@ pub async fn summary(
                     SELECT p.name, SUM(sl.qty)::BIGINT AS units,
                            SUM(sl.qty * sl.unit_price_cents)::BIGINT AS revenue_cents
                     FROM sale_lines sl JOIN products p ON p.id=sl.product_id
+                    WHERE s.business_id=$2 AND p.business_id=$2
                     GROUP BY p.id ORDER BY 2 DESC LIMIT 5
                 ) top
             ), '[]'::jsonb),
@@ -85,7 +87,7 @@ pub async fn summary(
                     'id', b.id, 'code', b.code, 'name', b.name, 'address', b.address,
                     'active', b.active, 'created_at', b.created_at
                 ) ORDER BY b.id)
-                FROM branches b
+                FROM branches b WHERE b.business_id=$2
             ), '[]'::jsonb),
             'selected_branch_id', (SELECT id FROM selected_branch),
             'low_stock', COALESCE((
@@ -102,8 +104,8 @@ pub async fn summary(
                      AND (
                         (SELECT id FROM selected_branch) IS NULL
                         OR m.branch_id=(SELECT id FROM selected_branch)
-                     )
-                    WHERE p.active
+                     ) AND m.business_id=$2
+                    WHERE p.active AND p.business_id=$2
                     GROUP BY p.id
                     HAVING COALESCE(SUM(m.qty),0) <= p.reorder_level
                 ) low
@@ -113,6 +115,7 @@ pub async fn summary(
         "#,
     )
     .bind(q.branch_id)
+    .bind(me.business_id)
     .fetch_one(&db)
     .await?;
 
@@ -200,46 +203,47 @@ async fn resolve(db: &Db, q: &RangeQ) -> Result<(String, String, String)> {
     Ok((from, to, after))
 }
 
-pub async fn range(State(db): State<Db>, Query(q): Query<RangeQ>) -> Result<Json<Value>> {
+pub async fn range(State(db): State<Db>, Extension(me): Extension<crate::auth::AuthUser>, Query(q): Query<RangeQ>) -> Result<Json<Value>> {
     let (from, to, after) = resolve(&db, &q).await?;
-    if let Some(id)=q.branch_id { let ok: bool=sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM branches WHERE id=$1 AND active)").bind(id).fetch_one(&db).await?; if !ok { return Err(AppError::BadRequest("branch does not exist or is inactive".into())); } }
+    if let Some(id)=q.branch_id { let ok: bool=sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM branches WHERE id=$1 AND active AND business_id=$2)").bind(id).bind(me.business_id).fetch_one(&db).await?; if !ok { return Err(AppError::BadRequest("branch does not exist or is inactive".into())); } }
     let (sales, subtotal, discount, total): (i64, i64, i64, i64) = sqlx::query_as(
         "SELECT COUNT(*), COALESCE(SUM(subtotal_cents),0)::BIGINT, COALESCE(SUM(discount_cents),0)::BIGINT, \
-                COALESCE(SUM(total_cents),0)::BIGINT FROM sales WHERE created_at >= $1 AND created_at < $2 AND ($3::BIGINT IS NULL OR branch_id=$3)")
-        .bind(&from).bind(&after).bind(q.branch_id).fetch_one(&db).await?;
+                COALESCE(SUM(total_cents),0)::BIGINT FROM sales WHERE created_at >= $1 AND created_at < $2 AND ($3::BIGINT IS NULL OR branch_id=$3) AND business_id=$4")
+        .bind(&from).bind(&after).bind(q.branch_id).bind(me.business_id).fetch_one(&db).await?;
     let refunds: i64 = sqlx::query_scalar(
-        "SELECT COALESCE(SUM(r.refund_cents),0)::BIGINT FROM sale_returns r JOIN sales s ON s.id=r.sale_id WHERE r.created_at >= $1 AND r.created_at < $2 AND ($3::BIGINT IS NULL OR s.branch_id=$3)")
-        .bind(&from).bind(&after).bind(q.branch_id).fetch_one(&db).await?;
+        "SELECT COALESCE(SUM(r.refund_cents),0)::BIGINT FROM sale_returns r JOIN sales s ON s.id=r.sale_id WHERE r.created_at >= $1 AND r.created_at < $2 AND ($3::BIGINT IS NULL OR s.branch_id=$3) AND r.business_id=$4 AND s.business_id=$4")
+        .bind(&from).bind(&after).bind(q.branch_id).bind(me.business_id).fetch_one(&db).await?;
     let units: i64 = sqlx::query_scalar(
         "SELECT COALESCE(SUM(sl.qty),0)::BIGINT FROM sale_lines sl JOIN sales s ON s.id = sl.sale_id \
-         WHERE s.created_at >= $1 AND s.created_at < $2 AND ($3::BIGINT IS NULL OR s.branch_id=$3)")
-        .bind(&from).bind(&after).bind(q.branch_id).fetch_one(&db).await?;
+         WHERE s.created_at >= $1 AND s.created_at < $2 AND ($3::BIGINT IS NULL OR s.branch_id=$3) AND s.business_id=$4")
+        .bind(&from).bind(&after).bind(q.branch_id).bind(me.business_id).fetch_one(&db).await?;
     let daily: Vec<(String, i64, i64, i64)> = sqlx::query_as(
         "SELECT d, COALESCE(s.n,0)::BIGINT, COALESCE(s.rev,0)::BIGINT, COALESCE(r.ref,0)::BIGINT FROM \
            (SELECT LEFT(created_at,10) AS d, COUNT(*) AS n, SUM(total_cents) AS rev FROM sales \
-             WHERE created_at >= $1 AND created_at < $2 AND ($3::BIGINT IS NULL OR branch_id=$3) GROUP BY 1) s \
+             WHERE created_at >= $1 AND created_at < $2 AND ($3::BIGINT IS NULL OR branch_id=$3) AND business_id=$4 GROUP BY 1) s \
            FULL JOIN (SELECT LEFT(r.created_at,10) AS d, SUM(r.refund_cents) AS ref FROM sale_returns r JOIN sales s ON s.id=r.sale_id \
-             WHERE r.created_at >= $1 AND r.created_at < $2 AND ($3::BIGINT IS NULL OR s.branch_id=$3) GROUP BY 1) r USING (d) ORDER BY d")
-        .bind(&from).bind(&after).bind(q.branch_id).fetch_all(&db).await?;
+             WHERE r.created_at >= $1 AND r.created_at < $2 AND ($3::BIGINT IS NULL OR s.branch_id=$3) AND r.business_id=$4 AND s.business_id=$4 GROUP BY 1) r USING (d) ORDER BY d")
+        .bind(&from).bind(&after).bind(q.branch_id).bind(me.business_id).fetch_all(&db).await?;
     let by_payment: Vec<(String, i64, i64)> = sqlx::query_as(
         "SELECT payment_method, COUNT(*), COALESCE(SUM(total_cents),0)::BIGINT FROM sales \
-         WHERE created_at >= $1 AND created_at < $2 AND ($3::BIGINT IS NULL OR branch_id=$3) GROUP BY 1 ORDER BY 3 DESC",
+         WHERE created_at >= $1 AND created_at < $2 AND ($3::BIGINT IS NULL OR branch_id=$3) AND business_id=$4 GROUP BY 1 ORDER BY 3 DESC",
     )
     .bind(&from)
     .bind(&after)
     .bind(q.branch_id)
+    .bind(me.business_id)
     .fetch_all(&db)
     .await?;
     let by_cashier: Vec<(String, i64, i64)> = sqlx::query_as(
         "SELECT COALESCE(u.username,'(unknown)'), COUNT(*), COALESCE(SUM(s.total_cents),0)::BIGINT FROM sales s \
-         LEFT JOIN users u ON u.id = s.user_id WHERE s.created_at >= $1 AND s.created_at < $2 AND ($3::BIGINT IS NULL OR s.branch_id=$3) \
+         LEFT JOIN users u ON u.id = s.user_id WHERE s.created_at >= $1 AND s.created_at < $2 AND ($3::BIGINT IS NULL OR s.branch_id=$3) AND s.business_id=$4 AND u.business_id=$4 \
          GROUP BY u.id, u.username ORDER BY 3 DESC")
-        .bind(&from).bind(&after).bind(q.branch_id).fetch_all(&db).await?;
+        .bind(&from).bind(&after).bind(q.branch_id).bind(me.business_id).fetch_all(&db).await?;
     let by_product: Vec<(String, String, i64, i64)> = sqlx::query_as(
         "SELECT p.sku, p.name, SUM(sl.qty)::BIGINT, SUM(sl.qty*sl.unit_price_cents)::BIGINT FROM sale_lines sl \
          JOIN sales s ON s.id = sl.sale_id JOIN products p ON p.id = sl.product_id \
-         WHERE s.created_at >= $1 AND s.created_at < $2 AND ($3::BIGINT IS NULL OR s.branch_id=$3) GROUP BY p.id ORDER BY 4 DESC LIMIT 50")
-        .bind(&from).bind(&after).bind(q.branch_id).fetch_all(&db).await?;
+         WHERE s.created_at >= $1 AND s.created_at < $2 AND ($3::BIGINT IS NULL OR s.branch_id=$3) AND s.business_id=$4 AND p.business_id=$4 GROUP BY p.id ORDER BY 4 DESC LIMIT 50")
+        .bind(&from).bind(&after).bind(q.branch_id).bind(me.business_id).fetch_all(&db).await?;
     Ok(Json(json!({
         "from": from, "to": to,
         "totals": { "sales": sales, "gross_cents": subtotal, "discount_cents": discount, "sales_total_cents": total,
@@ -286,17 +290,17 @@ fn csv(name: String, body: String) -> impl IntoResponse {
     ) // BOM so Excel reads UTF-8 correctly
 }
 
-pub async fn sales_csv(State(db): State<Db>, Query(q): Query<RangeQ>) -> Result<impl IntoResponse> {
+pub async fn sales_csv(State(db): State<Db>, Extension(me): Extension<crate::auth::AuthUser>, Query(q): Query<RangeQ>) -> Result<impl IntoResponse> {
     let (from, to, after) = resolve(&db, &q).await?;
-    if let Some(id)=q.branch_id { let ok: bool=sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM branches WHERE id=$1 AND active)").bind(id).fetch_one(&db).await?; if !ok { return Err(AppError::BadRequest("branch does not exist or is inactive".into())); } }
+    if let Some(id)=q.branch_id { let ok: bool=sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM branches WHERE id=$1 AND active AND business_id=$2)").bind(id).bind(me.business_id).fetch_one(&db).await?; if !ok { return Err(AppError::BadRequest("branch does not exist or is inactive".into())); } }
     #[allow(clippy::type_complexity)]
     let rows: Vec<(i64, String, String, String, String, i64, i64, i64, i64)> = sqlx::query_as(
         "SELECT s.id, s.created_at, COALESCE(u.username,''), COALESCE(c.name,''), s.payment_method, \
                 s.subtotal_cents, s.discount_cents, s.total_cents, \
-                COALESCE((SELECT SUM(r.refund_cents) FROM sale_returns r WHERE r.sale_id = s.id),0)::BIGINT \
+                COALESCE((SELECT SUM(r.refund_cents) FROM sale_returns r WHERE r.sale_id = s.id AND r.business_id=$4),0)::BIGINT \
          FROM sales s LEFT JOIN users u ON u.id = s.user_id LEFT JOIN customers c ON c.id = s.customer_id \
-         WHERE s.created_at >= $1 AND s.created_at < $2 AND ($3::BIGINT IS NULL OR s.branch_id=$3) ORDER BY s.id")
-        .bind(&from).bind(&after).bind(q.branch_id).fetch_all(&db).await?;
+         WHERE s.created_at >= $1 AND s.created_at < $2 AND ($3::BIGINT IS NULL OR s.branch_id=$3) AND s.business_id=$4 ORDER BY s.id")
+        .bind(&from).bind(&after).bind(q.branch_id).bind(me.business_id).fetch_all(&db).await?;
     let mut out = String::from(
         "sale_id,date_utc,cashier,customer,payment,subtotal,discount,total,refunded\n",
     );
@@ -316,12 +320,12 @@ pub async fn sales_csv(State(db): State<Db>, Query(q): Query<RangeQ>) -> Result<
     Ok(csv(format!("sales_{from}_{to}.csv"), out))
 }
 
-pub async fn inventory_csv(State(db): State<Db>, Query(q): Query<RangeQ>) -> Result<impl IntoResponse> {
-    if let Some(id)=q.branch_id { let ok: bool=sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM branches WHERE id=$1 AND active)").bind(id).fetch_one(&db).await?; if !ok { return Err(AppError::BadRequest("branch does not exist or is inactive".into())); } }
+pub async fn inventory_csv(State(db): State<Db>, Extension(me): Extension<crate::auth::AuthUser>, Query(q): Query<RangeQ>) -> Result<impl IntoResponse> {
+    if let Some(id)=q.branch_id { let ok: bool=sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM branches WHERE id=$1 AND active AND business_id=$2)").bind(id).bind(me.business_id).fetch_one(&db).await?; if !ok { return Err(AppError::BadRequest("branch does not exist or is inactive".into())); } }
     let rows: Vec<(String, String, String, i64, i64, i64, i64)> = sqlx::query_as(
         "SELECT p.sku, p.name, COALESCE(p.barcode,''), COALESCE(SUM(m.qty),0)::BIGINT, p.reorder_level, p.cost_cents, p.price_cents \
-         FROM products p LEFT JOIN stock_balances m ON m.product_id = p.id AND ($1::BIGINT IS NULL OR m.branch_id=$1) WHERE p.active GROUP BY p.id ORDER BY p.name")
-        .bind(q.branch_id).fetch_all(&db).await?;
+         FROM products p LEFT JOIN stock_balances m ON m.product_id = p.id AND ($1::BIGINT IS NULL OR m.branch_id=$1) AND m.business_id=$2 WHERE p.active AND p.business_id=$2 GROUP BY p.id ORDER BY p.name")
+        .bind(q.branch_id).bind(me.business_id).fetch_all(&db).await?;
     let mut out =
         String::from("sku,name,barcode,on_hand,reorder_level,unit_cost,unit_price,stock_value\n");
     for (sku, name, bc, on_hand, reorder, cost, price) in rows {

@@ -6,7 +6,7 @@ use crate::{
 };
 use axum::{
     extract::{Query, State},
-    Json,
+    Extension, Json,
 };
 use serde::Deserialize;
 use serde_json::{json, Value};
@@ -41,9 +41,15 @@ pub async fn log_as(
     entity_id: Option<i64>,
     details: Value,
 ) -> Result<()> {
+    // Tenant audit entries must always be attributed through a real business user.
+    // Unknown usernames from failed-login attempts have no trustworthy tenant;
+    // do not guess business 1 or create an unscoped row.
+    let Some(user_id) = user_id else {
+        return Ok(());
+    };
     // Usernames in failed-login entries are attacker-supplied: cap their length.
     let username = username.map(|u| u.chars().take(100).collect::<String>());
-    sqlx::query("INSERT INTO audit_log (user_id, username, action, entity, entity_id, details) VALUES ($1,$2,$3,$4,$5,$6::jsonb)")
+    sqlx::query("INSERT INTO audit_log (business_id, user_id, username, action, entity, entity_id, details) VALUES (NULL, $1,$2,$3,$4,$5,$6::jsonb)")
         .bind(user_id).bind(username).bind(action).bind(entity).bind(entity_id).bind(details.to_string())
         .execute(conn).await?;
     Ok(())
@@ -65,7 +71,7 @@ fn nonempty(s: Option<String>) -> Option<String> {
 }
 
 /// Newest first. Page with `before=<next_before from the previous page>`.
-pub async fn list(State(db): State<Db>, Query(q): Query<AuditQ>) -> Result<Json<Value>> {
+pub async fn list(State(db): State<Db>, Extension(me): Extension<AuthUser>, Query(q): Query<AuditQ>) -> Result<Json<Value>> {
     let (from, to) = (nonempty(q.from), nonempty(q.to));
     for d in [&from, &to].into_iter().flatten() {
         if !crate::reports::valid_date(d) {
@@ -90,9 +96,9 @@ pub async fn list(State(db): State<Db>, Query(q): Query<AuditQ>) -> Result<Json<
          WHERE ($1::text IS NULL OR at >= $1) AND ($2::text IS NULL OR at < $2) \
            AND ($3::text IS NULL OR action = $3) AND ($4::text IS NULL OR entity = $4) \
            AND ($5::text IS NULL OR username = $5) AND ($6::bigint IS NULL OR id < $6) \
-         ORDER BY id DESC LIMIT $7")
+           AND business_id=$8 ORDER BY id DESC LIMIT $7")
         .bind(from).bind(after).bind(nonempty(q.action)).bind(nonempty(q.entity)).bind(nonempty(q.username))
-        .bind(q.before).bind(limit).fetch_all(&db).await?;
+        .bind(q.before).bind(limit).bind(me.business_id).fetch_all(&db).await?;
     let next_before = if rows.len() as i64 == limit {
         rows.last().map(|r| r.0)
     } else {

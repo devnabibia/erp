@@ -24,21 +24,128 @@ use sqlx::FromRow;
 use std::net::SocketAddr;
 use std::sync::OnceLock;
 
-#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Role {
-    Cashier = 1,
-    Manager = 2,
-    Admin = 3,
+    Cashier,
+    Manager,
+    Admin,
+    BusinessOwner,
+    Administrator,
+    Accountant,
+    Salesperson,
+    Storekeeper,
+    Viewer,
 }
 
 impl Role {
     fn parse(s: &str) -> Option<Role> {
         match s {
+            // Legacy values remain readable during the staged migration.
             "cashier" => Some(Role::Cashier),
             "manager" => Some(Role::Manager),
             "admin" => Some(Role::Admin),
+            "business_owner" => Some(Role::BusinessOwner),
+            "administrator" => Some(Role::Administrator),
+            "accountant" => Some(Role::Accountant),
+            "salesperson" => Some(Role::Salesperson),
+            "storekeeper" => Some(Role::Storekeeper),
+            "viewer" => Some(Role::Viewer),
+            // super_admin is intentionally not a business-user role.
             _ => None,
         }
+    }
+
+    pub(crate) fn as_str(self) -> &'static str {
+        match self {
+            Role::Cashier => "cashier",
+            Role::Manager => "manager",
+            Role::Admin => "admin",
+            Role::BusinessOwner => "business_owner",
+            Role::Administrator => "administrator",
+            Role::Accountant => "accountant",
+            Role::Salesperson => "salesperson",
+            Role::Storekeeper => "storekeeper",
+            Role::Viewer => "viewer",
+        }
+    }
+
+    /// Compatibility policy for legacy accounts and route groups.
+    pub(crate) fn allows(self, minimum: Role) -> bool {
+        match minimum {
+            Role::Cashier => matches!(self, Role::Cashier | Role::Salesperson | Role::Manager | Role::Admin | Role::BusinessOwner | Role::Administrator),
+            Role::Manager => matches!(self, Role::BusinessOwner | Role::Administrator | Role::Manager | Role::Admin),
+            Role::Admin => matches!(self, Role::BusinessOwner | Role::Administrator | Role::Admin),
+            _ => self == minimum,
+        }
+    }
+
+    /// Fine-grained business-module authorization. This is checked on every
+    /// request in addition to the router's legacy grouping guard.
+    fn can_access(self, minimum: Role, method: &axum::http::Method, path: &str) -> bool {
+        use Role::*;
+        let get = *method == axum::http::Method::GET;
+        let write = !get;
+        let manager = matches!(self, BusinessOwner | Administrator | Manager | Admin);
+        let business_admin = matches!(self, BusinessOwner | Administrator | Admin);
+        let accountant = matches!(self, BusinessOwner | Administrator | Accountant | Admin);
+        let stock_operator = matches!(self, BusinessOwner | Administrator | Manager | Admin | Storekeeper);
+        let sales = matches!(self, BusinessOwner | Administrator | Manager | Admin | Salesperson | Cashier);
+        let viewer = self == Viewer;
+
+        if path.starts_with("/users") || path == "/audit" {
+            return matches!(self, BusinessOwner | Administrator | Admin);
+        }
+        if path.starts_with("/reports/") {
+            return get && (accountant || manager || viewer);
+        }
+        if path == "/accounts" || path.starts_with("/journal-entries") ||
+            path.starts_with("/expenses") || path.starts_with("/invoices") ||
+            path.starts_with("/supplier-bills") {
+            return accountant && (get || write);
+        }
+        if path.starts_with("/purchase-orders") {
+            if path.ends_with("/receive") {
+                return write && stock_operator;
+            }
+            return get && (manager || self == Storekeeper || accountant || viewer)
+                || write && manager;
+        }
+        if path.starts_with("/suppliers") {
+            return get && (manager || self == Storekeeper || accountant || viewer)
+                || write && manager;
+        }
+        if path.starts_with("/products") {
+            return get && (stock_operator || sales || accountant || viewer)
+                || write && manager;
+        }
+        if path.starts_with("/inventory") || path.starts_with("/stock-transfers") {
+            return get && (stock_operator || sales || accountant || viewer)
+                || write && stock_operator;
+        }
+        if path.starts_with("/branches") {
+            return get && (manager || stock_operator || sales || accountant || viewer)
+                || write && business_admin;
+        }
+        if path.starts_with("/sales") || path.starts_with("/transactions") ||
+            path.starts_with("/customers") || path.starts_with("/shifts") ||
+            path.starts_with("/till") {
+            if path.contains("/returns") {
+                return write && (manager || accountant);
+            }
+            if path == "/shifts" || path.starts_with("/shifts/") && !matches!(path, "/shifts/current" | "/shifts/start" | "/shifts/end" | "/shifts/mine") {
+                return get && manager;
+            }
+            if path == "/till/sessions" || path.starts_with("/till/sessions/") {
+                return manager && (get || write);
+            }
+            if path.starts_with("/sales") && get && (accountant || viewer) {
+                return true;
+            }
+            return sales && (get || write);
+        }
+        // Keep the legacy policy for endpoints not yet classified. The
+        // default is intentionally not a privilege expansion.
+        self.allows(minimum)
     }
 }
 
@@ -47,6 +154,47 @@ pub struct AuthUser {
     pub id: i64,
     pub username: String,
     pub role: Role,
+    /// Tenant identity is loaded from the authenticated database row, never from client input.
+    pub business_id: i64,
+}
+
+/// Enforce branch membership at the data-operation boundary. Platform/business
+/// owners and legacy administrators retain business-wide access; all operational
+/// roles must have an explicit membership (or their legacy single branch).
+pub async fn ensure_branch_access(
+    conn: &mut sqlx::PgConnection,
+    user: &AuthUser,
+    branch_id: i64,
+) -> Result<()> {
+    let belongs_to_tenant: bool = sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM branches WHERE id=$1 AND business_id=$2)"
+    )
+    .bind(branch_id)
+    .bind(user.business_id)
+    .fetch_one(&mut *conn)
+    .await?;
+    if !belongs_to_tenant {
+        return Err(AppError::Forbidden);
+    }
+    if matches!(user.role, Role::BusinessOwner | Role::Administrator | Role::Admin) {
+        return Ok(());
+    }
+    let allowed: bool = sqlx::query_scalar(
+        "SELECT EXISTS (
+            SELECT 1 FROM user_branch_memberships m
+            JOIN branches b ON b.id=m.branch_id
+            WHERE m.user_id=$1 AND m.branch_id=$2 AND b.business_id=$3
+         ) OR EXISTS (
+            SELECT 1 FROM users u JOIN branches b ON b.id=u.branch_id
+            WHERE u.id=$1 AND u.branch_id=$2 AND u.business_id=$3 AND b.business_id=$3
+         )"
+    )
+     .bind(user.id)
+    .bind(branch_id)
+    .bind(user.business_id)
+    .fetch_one(&mut *conn)
+    .await?;
+    if allowed { Ok(()) } else { Err(AppError::Forbidden) }
 }
 
 fn hex(bytes: &[u8]) -> String {
@@ -81,10 +229,10 @@ pub async fn require(
         ((crate::idle_secs() / 10).clamp(1, 60)) as f64,
     );
     // A session is valid until it expires (12 h) or has been idle too long; `stale` = last activity is old enough to refresh.
-    let row: Option<(i64, String, String, bool)> = sqlx::query_as(
-        "SELECT u.id, u.username, u.role, (s.last_seen < now() - make_interval(secs => $3)) FROM sessions s JOIN users u ON u.id = s.user_id WHERE s.token_hash = $1 AND s.expires_at > now() AND s.last_seen > now() - make_interval(secs => $2) AND u.active")
+    let row: Option<(i64, String, String, i64, bool)> = sqlx::query_as(
+        "SELECT u.id, u.username, u.role, u.business_id, (s.last_seen < now() - make_interval(secs => $3)) FROM sessions s JOIN users u ON u.id = s.user_id JOIN businesses b ON b.id=u.business_id WHERE b.status='active' AND s.token_hash = $1 AND s.expires_at > now() AND s.last_seen > now() - make_interval(secs => $2) AND u.active")
         .bind(token_hash(token)).bind(idle).bind(touch).fetch_optional(&db).await?;
-    let (id, username, role_s, stale) = row.ok_or(AppError::Unauthorized)?;
+    let (id, username, role_s, business_id, stale) = row.ok_or(AppError::Unauthorized)?;
     if stale {
         let _ = sqlx::query("UPDATE sessions SET last_seen = now() WHERE token_hash = $1")
             .bind(token_hash(token))
@@ -92,10 +240,10 @@ pub async fn require(
             .await;
     }
     let role = Role::parse(&role_s).ok_or(AppError::Unauthorized)?;
-    if role < min {
+    if !role.can_access(min, req.method(), req.uri().path()) {
         return Err(AppError::Forbidden);
     }
-    req.extensions_mut().insert(AuthUser { id, username, role });
+    req.extensions_mut().insert(AuthUser { id, username, role, business_id });
     Ok(next.run(req).await)
 }
 
@@ -281,10 +429,11 @@ pub async fn me(
     State(db): State<Db>,
     Extension(u): Extension<AuthUser>,
 ) -> Result<Json<serde_json::Value>> {
-    let role = format!("{:?}", u.role).to_lowercase();
+    let role = u.role.as_str();
     let email: Option<String> = sqlx::query_scalar("SELECT email FROM users WHERE id=$1").bind(u.id).fetch_one(&db).await?;
     let branch_id: Option<i64> = sqlx::query_scalar("SELECT branch_id FROM users WHERE id=$1").bind(u.id).fetch_one(&db).await?;
-    Ok(Json(serde_json::json!({ "id": u.id, "username": u.username, "email": email, "role": role, "branch_id": branch_id })))
+    let business_id: i64 = sqlx::query_scalar("SELECT business_id FROM users WHERE id=$1").bind(u.id).fetch_one(&db).await?;
+    Ok(Json(serde_json::json!({ "id": u.id, "username": u.username, "email": email, "role": role, "business_id": business_id, "branch_id": branch_id })))
 }
 
 #[derive(Deserialize)]
@@ -318,7 +467,7 @@ pub async fn create_user(
     check_password(&u.password, &u.username)?;
     if Role::parse(&u.role).is_none() {
         return Err(AppError::BadRequest(
-            "role must be admin, manager or cashier".into(),
+            "role must be business_owner, administrator, manager, accountant, salesperson, storekeeper or viewer".into(),
         ));
     }
     let pw = u.password.clone();
@@ -327,8 +476,8 @@ pub async fn create_user(
     let hash = hash?;
     let mut tx = db.begin().await?;
     let row = sqlx::query_as::<_, UserRow>(
-        "INSERT INTO users (username, password_hash, role) VALUES ($1,$2,$3) RETURNING id, username, role, active, branch_id")
-        .bind(u.username.trim()).bind(hash).bind(&u.role).fetch_one(&mut *tx).await?;
+        "INSERT INTO users (username, password_hash, role, business_id) VALUES ($1,$2,$3,$4) RETURNING id, username, role, active, branch_id")
+        .bind(u.username.trim()).bind(hash).bind(&u.role).bind(me.business_id).fetch_one(&mut *tx).await?;
     audit::log(
         &mut tx,
         Some(&me),
@@ -342,11 +491,15 @@ pub async fn create_user(
     Ok(Json(row))
 }
 
-pub async fn list_users(State(db): State<Db>) -> Result<Json<Vec<UserRow>>> {
+pub async fn list_users(
+    State(db): State<Db>,
+    Extension(me): Extension<AuthUser>,
+) -> Result<Json<Vec<UserRow>>> {
     Ok(Json(
         sqlx::query_as::<_, UserRow>(
-            "SELECT id, username, role, active, branch_id FROM users ORDER BY id",
+            "SELECT id, username, role, active, branch_id FROM users WHERE business_id=$1 ORDER BY id",
         )
+        .bind(me.business_id)
         .fetch_all(&db)
         .await?,
     ))
@@ -357,26 +510,88 @@ pub struct SetBranch {
     branch_id: Option<i64>,
 }
 
-/// Restricts a cashier's sales to one branch; null removes the restriction.
+#[derive(Deserialize)]
+pub struct SetBranches {
+    branch_ids: Vec<i64>,
+}
+
+/// Replace the branch assignments atomically. The legacy users.branch_id column
+/// mirrors the first assignment so older clients remain compatible.
+async fn assign_branches(
+    db: &Db,
+    me: &AuthUser,
+    user_id: i64,
+    mut branch_ids: Vec<i64>,
+) -> Result<serde_json::Value> {
+    if branch_ids.len() > 100 {
+        return Err(AppError::BadRequest("a user may be assigned to at most 100 branches".into()));
+    }
+    branch_ids.sort_unstable();
+    branch_ids.dedup();
+    let mut tx = db.begin().await?;
+    let exists: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM users WHERE id=$1 AND business_id=$2)")
+        .bind(user_id).bind(me.business_id).fetch_one(&mut *tx).await?;
+    if !exists {
+        return Err(AppError::NotFound("user not found".into()));
+    }
+    if !branch_ids.is_empty() {
+        let active_count: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM branches WHERE active AND business_id=$2 AND id = ANY($1)"
+        ).bind(&branch_ids).bind(me.business_id).fetch_one(&mut *tx).await?;
+        if active_count != branch_ids.len() as i64 {
+            return Err(AppError::BadRequest("one or more branches do not exist or are inactive".into()));
+        }
+    }
+    sqlx::query("DELETE FROM user_branch_memberships WHERE user_id=$1")
+        .bind(user_id).execute(&mut *tx).await?;
+    for branch_id in &branch_ids {
+        sqlx::query("INSERT INTO user_branch_memberships(user_id,branch_id,business_id) VALUES($1,$2,$3)")
+            .bind(user_id).bind(branch_id).bind(me.business_id).execute(&mut *tx).await?;
+    }
+    let primary = branch_ids.first().copied();
+    sqlx::query("UPDATE users SET branch_id=$1 WHERE id=$2")
+        .bind(primary).bind(user_id).execute(&mut *tx).await?;
+    audit::log(&mut tx, Some(me), "user.branches", "user", Some(user_id),
+        serde_json::json!({"branch_ids": branch_ids.clone(), "legacy_primary_branch_id": primary})).await?;
+    tx.commit().await?;
+    Ok(serde_json::json!({"id": user_id, "branch_ids": branch_ids, "branch_id": primary}))
+}
+
+/// Legacy single-branch endpoint retained for older clients.
 pub async fn set_branch(
     State(db): State<Db>,
     Extension(me): Extension<AuthUser>,
     Path(id): Path<i64>,
     Json(b): Json<SetBranch>,
 ) -> Result<Json<serde_json::Value>> {
-    let mut tx = db.begin().await?;
-    let n = sqlx::query("UPDATE users SET branch_id=$1 WHERE id=$2")
-        .bind(b.branch_id)
-        .bind(id)
-        .execute(&mut *tx)
-        .await?
-        .rows_affected();
-    if n == 0 {
+    let ids = b.branch_id.into_iter().collect();
+    Ok(Json(assign_branches(&db, &me, id, ids).await?))
+}
+
+/// Multi-branch assignment endpoint used by the user-management interface.
+pub async fn set_branches(
+    State(db): State<Db>,
+    Extension(me): Extension<AuthUser>,
+    Path(id): Path<i64>,
+    Json(b): Json<SetBranches>,
+) -> Result<Json<serde_json::Value>> {
+    Ok(Json(assign_branches(&db, &me, id, b.branch_ids).await?))
+}
+
+pub async fn get_branches(
+    State(db): State<Db>,
+    Extension(me): Extension<AuthUser>,
+    Path(id): Path<i64>,
+) -> Result<Json<serde_json::Value>> {
+    let exists: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM users WHERE id=$1 AND business_id=$2)")
+        .bind(id).bind(me.business_id).fetch_one(&db).await?;
+    if !exists {
         return Err(AppError::NotFound("user not found".into()));
     }
-    audit::log(&mut tx, Some(&me), "user.branch", "user", Some(id), serde_json::json!({"branch_id": b.branch_id})).await?;
-    tx.commit().await?;
-    Ok(Json(serde_json::json!({ "id": id, "branch_id": b.branch_id })))
+    let branch_ids: Vec<i64> = sqlx::query_scalar(
+        "SELECT m.branch_id FROM user_branch_memberships m JOIN branches b ON b.id=m.branch_id WHERE m.user_id=$1 AND b.business_id=$2 ORDER BY m.branch_id"
+    ).bind(id).bind(me.business_id).fetch_all(&db).await?;
+    Ok(Json(serde_json::json!({"id": id, "branch_ids": branch_ids})))
 }
 
 pub async fn deactivate_user(
@@ -390,8 +605,9 @@ pub async fn deactivate_user(
         ));
     }
     let mut tx = db.begin().await?;
-    let n = sqlx::query("UPDATE users SET active=FALSE WHERE id=$1")
+    let n = sqlx::query("UPDATE users SET active=FALSE WHERE id=$1 AND business_id=$2")
         .bind(id)
+        .bind(me.business_id)
         .execute(&mut *tx)
         .await?
         .rows_affected();
@@ -421,8 +637,9 @@ pub async fn activate_user(
     Path(id): Path<i64>,
 ) -> Result<Json<serde_json::Value>> {
     let mut tx = db.begin().await?;
-    let n = sqlx::query("UPDATE users SET active=TRUE WHERE id=$1")
+    let n = sqlx::query("UPDATE users SET active=TRUE WHERE id=$1 AND business_id=$2")
         .bind(id)
+        .bind(me.business_id)
         .execute(&mut *tx)
         .await?
         .rows_affected();
@@ -450,8 +667,9 @@ pub(crate) fn verify(phash: &str, pw: &str) -> bool {
 
 /// Sets a new password and ends every session of that user. Returns rows affected.
 async fn set_password(db: &Db, id: i64, pw: &str, actor: &AuthUser, action: &str) -> Result<u64> {
-    let Some(uname): Option<String> = sqlx::query_scalar("SELECT username FROM users WHERE id=$1")
+    let Some(uname): Option<String> = sqlx::query_scalar("SELECT username FROM users WHERE id=$1 AND business_id=$2")
         .bind(id)
+        .bind(actor.business_id)
         .fetch_optional(db)
         .await?
     else {
@@ -463,17 +681,18 @@ async fn set_password(db: &Db, id: i64, pw: &str, actor: &AuthUser, action: &str
     let (hash, _) = crate::limits::hashing(slot, move || hash_password(&pw)).await?;
     let hash = hash?;
     let mut tx = db.begin().await?;
-    let n = sqlx::query("UPDATE users SET password_hash=$1 WHERE id=$2")
+    let n = sqlx::query("UPDATE users SET password_hash=$1 WHERE id=$2 AND business_id=$3")
         .bind(hash)
         .bind(id)
+        .bind(actor.business_id)
         .execute(&mut *tx)
         .await?
         .rows_affected();
-    sqlx::query("DELETE FROM sessions WHERE user_id=$1")
-        .bind(id)
-        .execute(&mut *tx)
-        .await?;
     if n > 0 {
+        sqlx::query("DELETE FROM sessions WHERE user_id=$1")
+            .bind(id)
+            .execute(&mut *tx)
+            .await?;
         audit::log(
             &mut tx,
             Some(actor),
@@ -696,6 +915,51 @@ pub async fn bootstrap_admin(db: &Db) -> anyhow::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn canonical_business_roles_parse_and_super_admin_is_not_a_business_user() {
+        for role in ["business_owner", "administrator", "manager", "accountant", "salesperson", "storekeeper", "viewer"] {
+            assert!(Role::parse(role).is_some(), "{role} should parse");
+        }
+        assert_eq!(Role::parse("super_admin"), None);
+    }
+
+    #[test]
+    fn coarse_route_groups_do_not_grant_pos_to_read_only_or_back_office_roles() {
+        assert!(Role::Viewer.allows(Role::Cashier) == false);
+        assert!(Role::Accountant.allows(Role::Cashier) == false);
+        assert!(Role::Storekeeper.allows(Role::Cashier) == false);
+        assert!(Role::Salesperson.allows(Role::Cashier));
+        assert!(Role::Manager.allows(Role::Manager));
+        assert!(Role::BusinessOwner.allows(Role::Admin));
+    }
+
+    #[test]
+    fn module_permissions_separate_accounting_stock_sales_and_read_only_roles() {
+        use axum::http::Method;
+        assert!(Role::Accountant.can_access(Role::Manager, &Method::GET, "/journal-entries"));
+        assert!(Role::Admin.can_access(Role::Manager, &Method::GET, "/accounts"));
+        assert!(!Role::Accountant.can_access(Role::Manager, &Method::POST, "/sales"));
+        assert!(Role::Storekeeper.can_access(Role::Manager, &Method::POST, "/inventory/adjust"));
+        assert!(Role::Storekeeper.can_access(Role::Manager, &Method::POST, "/purchase-orders/12/receive"));
+        assert!(!Role::Storekeeper.can_access(Role::Manager, &Method::POST, "/purchase-orders"));
+        assert!(!Role::Storekeeper.can_access(Role::Manager, &Method::POST, "/suppliers"));
+        assert!(!Role::Storekeeper.can_access(Role::Manager, &Method::POST, "/products"));
+        assert!(!Role::Storekeeper.can_access(Role::Manager, &Method::POST, "/expenses"));
+        assert!(Role::Salesperson.can_access(Role::Cashier, &Method::POST, "/sales"));
+        assert!(!Role::Salesperson.can_access(Role::Cashier, &Method::GET, "/reports/summary"));
+        assert!(Role::Viewer.can_access(Role::Manager, &Method::GET, "/reports/summary"));
+        assert!(!Role::Viewer.can_access(Role::Manager, &Method::POST, "/inventory/adjust"));
+        assert!(!Role::Viewer.can_access(Role::Admin, &Method::GET, "/users"));
+        assert!(!Role::Salesperson.can_access(Role::Manager, &Method::GET, "/shifts"));
+        assert!(Role::Salesperson.can_access(Role::Cashier, &Method::GET, "/shifts/current"));
+        assert!(!Role::Salesperson.can_access(Role::Manager, &Method::POST, "/till/sessions/12/force-close"));
+        assert!(Role::Manager.can_access(Role::Manager, &Method::POST, "/till/sessions/12/force-close"));
+        assert!(!Role::Storekeeper.can_access(Role::Manager, &Method::POST, "/branches"));
+        assert!(!Role::Manager.can_access(Role::Manager, &Method::POST, "/branches"));
+        assert!(Role::BusinessOwner.can_access(Role::Manager, &Method::POST, "/branches"));
+        assert!(!Role::Salesperson.can_access(Role::Manager, &Method::POST, "/sales/12/returns"));
+    }
 
     #[test]
     fn password_policy_accepts_a_long_unique_password() {

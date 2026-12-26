@@ -20,10 +20,14 @@ pub struct NewBranch {
     name: String,
     address: Option<String>,
 }
-pub async fn list(State(db): State<Db>) -> Result<Json<Vec<Branch>>> {
+pub async fn list(State(db): State<Db>, Extension(me): Extension<AuthUser>) -> Result<Json<Vec<Branch>>> {
     let rows = sqlx::query_as::<_, Branch>(
-        "SELECT id, code, name, address, active, created_at FROM branches ORDER BY id"
-    ).fetch_all(&db).await?;
+        "SELECT b.id, b.code, b.name, b.address, b.active, b.created_at FROM branches b
+         WHERE b.business_id=$3 AND ($1 IN ('business_owner','administrator','admin')
+            OR EXISTS (SELECT 1 FROM user_branch_memberships m WHERE m.user_id=$2 AND m.branch_id=b.id AND m.business_id=$3)
+            OR EXISTS (SELECT 1 FROM users u WHERE u.id=$2 AND u.branch_id=b.id AND u.business_id=$3))
+         ORDER BY b.id"
+    ).bind(me.role.as_str()).bind(me.id).bind(me.business_id).fetch_all(&db).await?;
     Ok(Json(rows))
 }
 pub async fn create(
@@ -39,8 +43,8 @@ pub async fn create(
     }
     let mut tx = db.begin().await?;
     let row = sqlx::query_as::<_, Branch>(
-        "INSERT INTO branches (code,name,address) VALUES ($1,$2,$3) RETURNING id,code,name,address,active,created_at"
-    ).bind(code).bind(name).bind(req.address.as_deref().map(str::trim).filter(|s| !s.is_empty()))
+        "INSERT INTO branches (code,name,address,business_id) VALUES ($1,$2,$3,$4) RETURNING id,code,name,address,active,created_at"
+    ) .bind(code).bind(name).bind(req.address.as_deref().map(str::trim).filter(|s| !s.is_empty())).bind(me.business_id)
      .fetch_one(&mut *tx).await?;
     audit::log(&mut tx, Some(&me), "branch.create", "branch", Some(row.id),
         json!({"code": row.code, "name": row.name})).await?;
@@ -55,15 +59,16 @@ pub struct BranchStock {
     reorder_level: i64,
     on_hand: i64,
 }
-pub async fn stock(State(db): State<Db>, Path(id): Path<i64>) -> Result<Json<Vec<BranchStock>>> {
-    let exists: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM branches WHERE id=$1 AND active)")
-        .bind(id).fetch_one(&db).await?;
+pub async fn stock(State(db): State<Db>, Extension(me): Extension<AuthUser>, Path(id): Path<i64>) -> Result<Json<Vec<BranchStock>>> {
+    let exists: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM branches WHERE id=$1 AND active AND business_id=$2)")
+        .bind(id).bind(me.business_id).fetch_one(&db).await?;
     if !exists { return Err(AppError::NotFound("branch not found".into())); }
+    crate::auth::ensure_branch_access(&mut *db.acquire().await?, &me, id).await?;
     let rows = sqlx::query_as::<_, BranchStock>(
         "SELECT p.id AS product_id,p.sku,p.name,p.reorder_level,COALESCE(SUM(m.qty),0)::BIGINT AS on_hand
-         FROM products p LEFT JOIN stock_balances m ON m.product_id=p.id AND m.branch_id=$1
-         WHERE p.active GROUP BY p.id ORDER BY p.name"
-    ).bind(id).fetch_all(&db).await?;
+         FROM products p LEFT JOIN stock_balances m ON m.product_id=p.id AND m.branch_id=$1 AND m.business_id=$2
+         WHERE p.active AND p.business_id=$2 GROUP BY p.id ORDER BY p.name"
+    ).bind(id).bind(me.business_id).fetch_all(&db).await?;
     Ok(Json(rows))
 }
 #[derive(Deserialize)]
@@ -93,35 +98,37 @@ pub async fn transfer(
     crate::masters::check_len("note", req.note.as_deref(), 500)?;
     let mut tx = db.begin().await?;
     crate::idempotency::once(&mut tx, me.id, &idem).await?;
+    crate::auth::ensure_branch_access(&mut *tx, &me, req.from_branch_id).await?;
+    crate::auth::ensure_branch_access(&mut *tx, &me, req.to_branch_id).await?;
     let branches: i64 = sqlx::query_scalar(
-        "SELECT COUNT(*) FROM branches WHERE id = ANY($1) AND active"
-    ).bind(vec![req.from_branch_id, req.to_branch_id]).fetch_one(&mut *tx).await?;
+        "SELECT COUNT(*) FROM branches WHERE id = ANY($1) AND active AND business_id=$2"
+    ).bind(vec![req.from_branch_id, req.to_branch_id]).bind(me.business_id).fetch_one(&mut *tx).await?;
     if branches != 2 { return Err(AppError::BadRequest("both branches must exist and be active".into())); }
-    sqlx::query("SELECT id FROM products WHERE id=$1 AND active FOR UPDATE")
-        .bind(req.product_id).fetch_optional(&mut *tx).await?
+    sqlx::query("SELECT id FROM products WHERE id=$1 AND active AND business_id=$2 FOR UPDATE")
+        .bind(req.product_id).bind(me.business_id).fetch_optional(&mut *tx).await?
         .ok_or_else(|| AppError::NotFound("product not found".into()))?;
     let on_hand: i64 = sqlx::query_scalar(
-        "SELECT COALESCE((SELECT qty FROM stock_balances WHERE product_id=$1 AND branch_id=$2),0)"
-    ).bind(req.product_id).bind(req.from_branch_id).fetch_one(&mut *tx).await?;
+        "SELECT COALESCE((SELECT qty FROM stock_balances WHERE product_id=$1 AND branch_id=$2 AND business_id=$3),0)"
+    ).bind(req.product_id).bind(req.from_branch_id).bind(me.business_id).fetch_one(&mut *tx).await?;
     if on_hand < req.qty {
         return Err(AppError::Conflict(format!("not enough stock at source branch (available: {on_hand})")));
     }
     let transfer_id: i64 = sqlx::query_scalar(
-        "INSERT INTO stock_transfers (from_branch_id,to_branch_id,note,created_by) VALUES ($1,$2,$3,$4) RETURNING id"
+        "INSERT INTO stock_transfers (from_branch_id,to_branch_id,note,created_by,business_id) VALUES ($1,$2,$3,$4,$5) RETURNING id"
     ).bind(req.from_branch_id).bind(req.to_branch_id)
      .bind(req.note.as_deref().map(str::trim).filter(|s| !s.is_empty()))
-     .bind(me.id).fetch_one(&mut *tx).await?;
-    sqlx::query("INSERT INTO stock_movements (product_id,branch_id,qty,kind,ref_id,note) VALUES ($1,$2,$3,'transfer_out',$4,$5)")
-        .bind(req.product_id).bind(req.from_branch_id).bind(-req.qty).bind(transfer_id).bind(&req.note)
+     .bind(me.id).bind(me.business_id).fetch_one(&mut *tx).await?;
+    sqlx::query("INSERT INTO stock_movements (product_id,branch_id,qty,kind,ref_id,note,business_id) VALUES ($1,$2,$3,'transfer_out',$4,$5,$6)")
+        .bind(req.product_id) .bind(req.from_branch_id).bind(-req.qty).bind(transfer_id).bind(&req.note).bind(me.business_id)
         .execute(&mut *tx).await?;
-    sqlx::query("INSERT INTO stock_movements (product_id,branch_id,qty,kind,ref_id,note) VALUES ($1,$2,$3,'transfer_in',$4,$5)")
-        .bind(req.product_id).bind(req.to_branch_id).bind(req.qty).bind(transfer_id).bind(&req.note)
+    sqlx::query("INSERT INTO stock_movements (product_id,branch_id,qty,kind,ref_id,note,business_id) VALUES ($1,$2,$3,'transfer_in',$4,$5,$6)")
+        .bind(req.product_id) .bind(req.to_branch_id).bind(req.qty).bind(transfer_id).bind(&req.note).bind(me.business_id)
         .execute(&mut *tx).await?;
     audit::log(&mut tx, Some(&me), "stock.transfer", "stock_transfer", Some(transfer_id),
         json!({"product_id": req.product_id, "qty": req.qty, "from_branch_id": req.from_branch_id,
                "to_branch_id": req.to_branch_id})).await?;
-    let created_at: String = sqlx::query_scalar("SELECT created_at FROM stock_transfers WHERE id=$1")
-        .bind(transfer_id).fetch_one(&mut *tx).await?;
+    let created_at: String = sqlx::query_scalar("SELECT created_at FROM stock_transfers WHERE id=$1 AND business_id=$2")
+        .bind(transfer_id).bind(me.business_id).fetch_one(&mut *tx).await?;
     tx.commit().await?;
     Ok(Json(TransferResult { id: transfer_id, from_branch_id: req.from_branch_id,
         to_branch_id: req.to_branch_id, product_id: req.product_id, qty: req.qty, created_at }))
@@ -137,14 +144,21 @@ pub struct TransferRow {
     note: Option<String>,
     created_at: String,
 }
-pub async fn transfers(State(db): State<Db>) -> Result<Json<Vec<TransferRow>>> {
+pub async fn transfers(State(db): State<Db>, Extension(me): Extension<AuthUser>) -> Result<Json<Vec<TransferRow>>> {
     let rows = sqlx::query_as::<_, TransferRow>(
         "SELECT t.id,f.name AS from_branch,b.name AS to_branch,p.name AS product,p.sku,
                 ABS(m.qty)::BIGINT AS qty,t.note,t.created_at
          FROM stock_transfers t JOIN branches f ON f.id=t.from_branch_id
          JOIN branches b ON b.id=t.to_branch_id
          JOIN stock_movements m ON m.ref_id=t.id AND m.kind='transfer_out'
-         JOIN products p ON p.id=m.product_id ORDER BY t.id DESC LIMIT 100"
-    ).fetch_all(&db).await?;
+         JOIN products p ON p.id=m.product_id
+         WHERE t.business_id=$3 AND f.business_id=$3 AND b.business_id=$3 AND p.business_id=$3
+           AND ($1 IN ('business_owner','administrator','admin')
+            OR (EXISTS (SELECT 1 FROM user_branch_memberships x WHERE x.user_id=$2 AND x.branch_id=t.from_branch_id AND x.business_id=$3)
+                AND EXISTS (SELECT 1 FROM user_branch_memberships y WHERE y.user_id=$2 AND y.branch_id=t.to_branch_id AND y.business_id=$3))
+            OR (EXISTS (SELECT 1 FROM users u WHERE u.id=$2 AND u.branch_id=t.from_branch_id AND u.business_id=$3)
+                AND EXISTS (SELECT 1 FROM users u WHERE u.id=$2 AND u.branch_id=t.to_branch_id AND u.business_id=$3)))
+         ORDER BY t.id DESC LIMIT 100"
+    ).bind(me.role.as_str()).bind(me.id).bind(me.business_id).fetch_all(&db).await?;
     Ok(Json(rows))
 }

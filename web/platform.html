@@ -1,0 +1,45 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Nabibia One · Platform Admin</title>
+<style>
+:root{font-family:Inter,ui-sans-serif,system-ui,-apple-system,"Segoe UI",sans-serif;color:#172033;background:#f4f6fa}
+*{box-sizing:border-box}body{margin:0}.top{background:#101e38;color:#fff;padding:22px max(24px,calc((100vw - 1120px)/2));display:flex;justify-content:space-between;align-items:center}
+.brand{font-weight:800;letter-spacing:.02em;font-size:20px}.sub{color:#c7d1e2;font-size:12px;margin-top:4px}
+main{max-width:1120px;margin:36px auto;padding:0 20px}.panel{background:#fff;border:1px solid #e2e7ef;border-radius:14px;padding:24px;box-shadow:0 8px 28px #1720330a}
+.login{max-width:420px;margin:70px auto}.login h1{margin:0 0 8px}.muted{color:#667085}.field{display:block;margin:18px 0 6px;font-size:13px;font-weight:650}
+input{width:100%;padding:12px;border:1px solid #cbd3df;border-radius:8px;font:inherit}
+button{border:0;border-radius:8px;padding:10px 14px;font:inherit;font-weight:650;cursor:pointer;background:#19365f;color:#fff}
+button.secondary{background:#e9eef6;color:#1d3558}button.danger{background:#8e3030}button:disabled{opacity:.5;cursor:wait}
+.actions{display:flex;gap:8px;flex-wrap:wrap}.headrow{display:flex;justify-content:space-between;gap:16px;align-items:center;margin-bottom:18px}
+table{width:100%;border-collapse:collapse}th,td{text-align:left;padding:13px 10px;border-bottom:1px solid #edf0f5;font-size:14px}th{color:#667085;font-size:12px;text-transform:uppercase;letter-spacing:.05em}
+.status{font-weight:700}.status.active{color:#18734b}.status.suspended,.status.closed{color:#a13a3a}
+#message{min-height:22px;margin-top:14px;font-size:13px;color:#a13a3a}.hidden{display:none!important}
+@media(max-width:700px){.tablewrap{overflow-x:auto}.headrow{align-items:flex-start;flex-direction:column}}
+</style>
+</head>
+<body>
+<header class="top"><div><div class="brand">NABIBIA ONE</div><div class="sub">Platform control plane · Super Admin</div></div><button id="logout" class="secondary hidden">Sign out</button></header>
+<main>
+<section id="login" class="panel login">
+<h1>Platform sign in</h1><p class="muted">Use your separate platform administrator account.</p>
+<form id="loginForm">
+<label class="field" for="username">Username</label><input id="username" name="username" autocomplete="username" required>
+<label class="field" for="password">Password</label><input id="password" name="password" type="password" autocomplete="current-password" required>
+<div style="margin-top:20px"><button type="submit">Sign in</button></div>
+</form><div id="message" role="status"></div>
+</section>
+<section id="dashboard" class="panel hidden">
+<div class="headrow"><div><h1 style="margin:0 0 5px">Businesses</h1><div class="muted">View platform tenants and manage account status.</div></div><button id="refresh" class="secondary">Refresh list</button></div>
+<div class="tablewrap"><table><thead><tr><th>Business</th><th>ID</th><th>Status</th><th>Created</th><th>Controls</th></tr></thead><tbody id="businessRows"></tbody></table></div>
+<div id="messageDash" role="status"></div>
+<div class="headrow" style="margin-top:34px"><div><h2 style="margin:0 0 5px">Platform audit history</h2><div class="muted">Latest 100 Super Admin actions.</div></div><button id="refreshAudit" class="secondary">Refresh audit</button></div>
+<div class="tablewrap"><table><thead><tr><th>Time (UTC)</th><th>Administrator</th><th>Action</th><th>Target</th><th>Details</th></tr></thead><tbody id="auditRows"></tbody></table></div>
+<div id="auditMessage" class="muted" role="status"></div>
+</section>
+</main>
+<script src="/platform.js" defer></script>
+</body>
+</html>

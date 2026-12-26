@@ -47,7 +47,7 @@ tr.low td{background:var(--lowbg)}
 #toasts{position:fixed;bottom:16px;left:50%;transform:translateX(-50%);display:flex;flex-direction:column;gap:6px;z-index:9}
 .toast{background:var(--ok);color:#fff;padding:9px 16px;border-radius:10px}.toast.bad{background:var(--bad)}
 .login-layout{min-height:100vh;max-width:1080px;margin:0 auto;padding:56px 28px;display:grid;grid-template-columns:minmax(0,1.1fr) minmax(300px,.8fr);gap:64px;align-items:center}.login-hero{padding:24px 0}.login-hero h1{font-size:clamp(42px,6vw,68px);line-height:1.04;letter-spacing:-2.5px;margin:0 0 22px;color:var(--ink);font-weight:800}.login-hero h1 span{display:block;color:var(--hi)}.login-hero p{max-width:470px;margin:0;color:var(--mut);font-size:18px;line-height:1.65}.login{width:100%;max-width:390px;margin:0 auto;padding:24px}.login h3{font-size:19px;margin-bottom:18px}.brand-footer{padding:18px 12px 24px;text-align:center;color:var(--mut);font-size:12px;letter-spacing:.25px}
-.login-brand{margin-bottom:30px;gap:13px}.login-brand .brand-mark{width:48px;height:48px;flex-basis:48px;border-radius:14px;font-size:25px}.login-brand .brand-name strong{font-size:21px;letter-spacing:1.6px}.login-brand .brand-name small{font-size:10px;letter-spacing:2px}.brand-lockup{display:flex;align-items:center;gap:10px;min-width:0}.brand-mark{display:grid;place-items:center;width:36px;height:36px;flex:0 0 36px;border-radius:11px;background:linear-gradient(145deg,#142D4E,#52677D);color:#fff;font-size:19px;font-weight:850;box-shadow:0 5px 14px #173b6626}.brand-name{display:flex;flex-direction:column;line-height:1.05;min-width:0}.brand-name strong{font-size:16px;letter-spacing:1.1px;font-weight:850;color:var(--ink)}.brand-name small{font-size:9px;letter-spacing:1.5px;color:var(--mut);font-weight:700;margin-top:5px}.login-hero .eyebrow{display:inline-flex;align-items:center;gap:8px;margin-bottom:18px;color:var(--acc);font-size:11px;font-weight:800;letter-spacing:2px}.login-hero .eyebrow:before{content:"";width:22px;height:2px;background:var(--acc);border-radius:2px}.login-hero h1{max-width:620px}.login-hero h1 span{margin-top:5px}.login-hero p{max-width:440px}.login{border-radius:18px;box-shadow:0 18px 55px #172b4512;padding:28px}.login h3{font-size:21px}.brand-footer b{color:var(--acc);font-weight:700}@media(max-width:720px){.login-layout{min-height:100vh;padding:34px 18px;grid-template-columns:1fr;gap:22px;align-content:center}.login-hero{padding:0}.login-hero h1{font-size:clamp(38px,11vw,54px);letter-spacing:-1.8px;margin-bottom:12px}.login-hero p{font-size:16px}.login{max-width:440px}}
+.login-brand{margin-bottom:30px;gap:16px}.login-brand .brand-mark{width:62px;height:62px;flex-basis:62px;border-radius:17px;font-size:32px}.login-brand .brand-name strong{font-size:32px;letter-spacing:1.1px;line-height:1.05}.login-brand .brand-name small{font-size:11px;letter-spacing:2px}.brand-lockup{display:flex;align-items:center;gap:10px;min-width:0}.brand-mark{display:grid;place-items:center;width:36px;height:36px;flex:0 0 36px;border-radius:11px;background:linear-gradient(145deg,#142D4E,#52677D);color:#fff;font-size:19px;font-weight:850;box-shadow:0 5px 14px #173b6626}.brand-name{display:flex;flex-direction:column;line-height:1.05;min-width:0}.brand-name strong{font-size:16px;letter-spacing:1.1px;font-weight:850;color:var(--ink)}.brand-name small{font-size:9px;letter-spacing:1.5px;color:var(--mut);font-weight:700;margin-top:5px}.login-hero .eyebrow{display:inline-flex;align-items:center;gap:8px;margin-bottom:18px;color:var(--acc);font-size:11px;font-weight:800;letter-spacing:2px}.login-hero .eyebrow:before{content:"";width:22px;height:2px;background:var(--acc);border-radius:2px}.login-hero h1{max-width:620px}.login-hero h1 span{margin-top:5px}.login-hero p{max-width:440px}.login{border-radius:18px;box-shadow:0 18px 55px #172b4512;padding:28px}.login h3{font-size:21px}.brand-footer b{color:var(--acc);font-weight:700}@media(max-width:720px){.login-layout{min-height:100vh;padding:34px 18px;grid-template-columns:1fr;gap:22px;align-content:center}.login-hero{padding:0}.login-hero h1{font-size:clamp(38px,11vw,54px);letter-spacing:-1.8px;margin-bottom:12px}.login-hero p{font-size:16px}.login{max-width:440px}}
 .bar{flex:1;background:var(--line);border-radius:6px;height:10px;min-width:60px}.bar i{display:block;height:100%;background:var(--acc);border-radius:6px}.bar i.neg{background:var(--bad)}
 .short{color:var(--bad)}.over{color:var(--acc)}.bal{color:var(--ok)}
 .qk{display:flex;gap:6px;flex-wrap:wrap;margin-top:6px}.dt{width:92px;color:var(--mut);font-size:13px}
@@ -156,7 +156,7 @@ button{transition:background .15s,opacity .15s,transform .05s}button:active{tran
 const $=s=>document.querySelector(s), V=()=>$('#view');
 const esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const money=c=>(c/100).toFixed(2), cents=v=>Math.round((parseFloat(v)||0)*100);
-const rank={cashier:1,manager:2,admin:3};
+const rank={cashier:1,salesperson:1,viewer:1,storekeeper:1,accountant:1,manager:2,business_owner:3,administrator:3,admin:3};
 let token=sessionStorage.getItem('t'), role=sessionStorage.getItem('r'), user=sessionStorage.getItem('u');
 let prods=[], stock={}, cart=[], poLines=[], custs=[], branchList=[], activeBranch=1, heldCarts=[], checkoutBusy=false, branchSwitchBusy=false;
 const heldCartKey=()=> 'nabibia_one_held_carts_'+(user||'guest');
@@ -585,6 +585,7 @@ async function buyOrders(){
   setProducts(p);const S=Object.fromEntries(sup.map(s=>[s.id,s.name]));
   $('#purchase-content').innerHTML=`<div class="cols"><form class="card" id="sf"><h3>New supplier</h3><label>Name<input id="s1" required></label><label>Email<input id="s2" type="email"></label><button class="pri">Add supplier</button></form>
   <div class="card"><h3>New purchase order</h3><label>Supplier<select id="o1">${sup.map(s=>`<option value="${s.id}">${esc(s.name)}</option>`).join('')}</select></label>
+  <label>Receiving branch<select id="po-branch">${branchList.map(b=>`<option value="${b.id}">${esc(b.name)}</option>`).join('')}</select></label>
   <label>Product<select id="o2">${p.map(x=>`<option value="${x.id}">${esc(x.name)}</option>`).join('')}</select></label>
   <label>Quantity<input id="o3" type="number" min="1" value="1"></label><label>Unit cost<input id="o4" type="number" min="0" step="0.01" value="0"></label>
   <button class="sm" id="oadd" type="button">Add line</button><div id="olines"></div><button class="pri" id="osave">Create order</button></div></div>
@@ -602,7 +603,7 @@ async function buyOrders(){
     if(!+$('#o1').value)return toast('Add a supplier first',1);
     if(!poLines.length)return toast('Add a product',1);
     const button=$('#osave');button.disabled=true;button.textContent='Saving…';
-    try{await api('/purchase-orders',{method:'POST',body:{supplier_id:+$('#o1').value,lines:poLines}});poLines=[];toast('Order created');buy()}
+    try{await api('/purchase-orders',{method:'POST',body:{supplier_id:+$('#o1').value,branch_id:+$('#po-branch').value,lines:poLines}});poLines=[];toast('Order created');buy()}
     catch(x){toast(x.message,1);button.disabled=false;button.textContent='Create order'}
   };
   document.querySelectorAll('[data-po-view]').forEach(b=>b.onclick=async()=>{
@@ -622,7 +623,8 @@ async function buyOrders(){
     try{
       const order=await api('/purchase-orders/'+b.dataset.r);
       const names=Object.fromEntries(prods.map(p=>[p.id,p.name]));
-      panel.innerHTML='<div class="card"><h3>Receive purchase order #'+order.id+'</h3><p class="mut">Enter quantities received</p>'+
+      if(order.branch_id){$('#receive-branch').value=order.branch_id;$('#receive-branch').disabled=true}else{$('#receive-branch').disabled=false}
+      panel.innerHTML='<div class="card"><h3>Receive purchase order #'+order.id+'</h3><p class="mut">Receiving branch: '+esc(branchList.find(x=>x.id===+$('#receive-branch').value)?.name||'Select branch')+'</p><p class="mut">Enter quantities received</p>'+
         '<form id="po-receive-form"><table><tr><th>Product</th><th class="num">Outstanding</th><th class="num">Receive now</th></tr>'+
         order.lines.filter(line=>line.qty>line.received_qty).map(line=>'<tr><td>'+esc(names[line.product_id]||('Product '+line.product_id))+'</td><td class="num">'+(line.qty-line.received_qty)+'</td><td><input type="number" min="0" max="'+(line.qty-line.received_qty)+'" step="1" value="0" data-receive-line="'+line.id+'" style="width:90px"></td></tr>').join('')+
         '</table><button class="pri">Receive</button></form></div>';
@@ -682,14 +684,14 @@ function zLines(t,s){
     ln('Card sales (not in drawer)',money(t.card_sales_cents))+ln('Mobile sales (not in drawer)',money(t.mobile_sales_cents))+ln('Credit sales (not in drawer)',money(t.credit_sales_cents));
 }
 async function till(){
-  const [cur,mine]=await Promise.all([api('/till/current'),api('/till/mine')]);
+  const [cur,mine,branches]=await Promise.all([api('/till/current'),api('/till/mine'),api('/branches')]);
   const all=isMgr()?await api('/till/sessions'):[];
   let h='';
   if(lastZ){const z=lastZ;lastZ=null;
     h+=`<div class="card"><h3>Till closed</h3>${zLines(z.totals,z.session)}<div class="row"><span>Counted</span><b>${money(z.session.counted_cash_cents)}</b></div>
     <div class="total"><span>Result</span><b class="${varCls(z.session.variance_cents)}">${varText(z.session.variance_cents)}</b></div></div>`}
   if(!cur.open){
-    h+=`<form class="card" id="tof" style="max-width:380px"><h3>Open till</h3><label>Opening cash<input id="t1" type="number" step="0.01" min="0" value="0" required></label><button class="pri">Open till</button></form>`;
+    h+=`<form class="card" id="tof" style="max-width:380px"><h3>Open till</h3><label>Branch<select id="tb" required>${branches.map(b=>`<option value="${b.id}">${esc(b.name)}</option>`).join("")}</select></label><label>Opening cash<input id="t1" type="number" step="0.01" min="0" value="0" required></label><button class="pri">Open till</button></form>`;
   }else{
     const t=cur.totals,s=cur.session,st=(l,v)=>`<div class="stat"><span>${l}</span><b>${v}</b></div>`;
     h+=`<div class="stats">${st('Opened (UTC)',esc(s.opened_at.slice(11,16)))}${st('Sales on this till',t.sales_count)}${st('Cash sales',money(t.cash_sales_cents))}${st('Expected in drawer',money(t.expected_cash_cents))}</div>
@@ -702,7 +704,7 @@ async function till(){
   h+=`<div class="card"><h3>My recent sessions</h3>${sessRows(mine,false)}</div>`;
   if(isMgr())h+=`<div class="card"><h3>All sessions</h3>${sessRows(all,true)}<div id="sdet"></div></div>`;
   V().innerHTML=h;
-  if(!cur.open)$('#tof').onsubmit=async e=>{e.preventDefault();try{await api('/till/open',{method:'POST',body:{opening_float_cents:cents($('#t1').value)}});toast('Till opened');till()}catch(x){toast(x.message,1)}};
+  if(!cur.open)$('#tof').onsubmit=async e=>{e.preventDefault();try{await api('/till/open',{method:'POST',body:{branch_id:+$('#tb').value,opening_float_cents:cents($('#t1').value)}});toast('Till opened');till()}catch(x){toast(x.message,1)}};
   else{
     $('#tmf').onsubmit=async e=>{e.preventDefault();try{await api('/till/movements',{method:'POST',body:{direction:$('#m1').value,amount_cents:cents($('#m2').value),reason:$('#m3').value}});toast('Recorded');till()}catch(x){toast(x.message,1)}};
     $('#tcf').onsubmit=async e=>{e.preventDefault();try{lastZ=await api('/till/close',{method:'POST',body:{counted_cash_cents:cents($('#c1t').value),note:$('#c2t').value||null}});till()}catch(x){toast(x.message,1)}};
@@ -922,12 +924,34 @@ async function auditV(){
 /* ---------- Users & account ---------- */
 async function usersV(){
   const us=await api('/users'),shops=await api('/branches');
-  V().innerHTML=`<div class="card"><table><tr><th>User</th><th>Role</th><th>Status</th><th>Sells at</th><th></th></tr>${us.map(u=>`<tr><td>${esc(u.username)}</td><td>${esc(u.role)}</td><td>${u.active?'active':'disabled'}</td><td>${u.role==='cashier'?`<select data-branch="${u.id}"><option value="">Any branch</option>${shops.map(b=>`<option value="${b.id}" ${b.id===u.branch_id?'selected':''}>${esc(b.name)}</option>`).join('')}</select>`:'Any branch'}</td><td>${u.username===user?'<span class="mut">you</span>':`<button class="sm" data-uid="${u.id}" data-on="${u.active?1:0}">${u.active?'Deactivate':'Activate'}</button>`}</td></tr>`).join('')}</table></div>
-  <div class="cols"><form class="card" id="uf"><h3>New user</h3><label>Username<input id="u1" required></label><label>Password (10+)<input id="u2" type="password" minlength="10" required></label><label>Role<select id="u3"><option>cashier</option><option>manager</option><option>admin</option></select></label><button class="pri">Create user</button></form>
+  V().innerHTML=`<div class="card"><table><tr><th>User</th><th>Role</th><th>Status</th><th></th></tr>${us.map(u=>`<tr><td>${esc(u.username)}</td><td>${esc(u.role)}</td><td>${u.active?'active':'disabled'}</td><td>${u.username===user?'<span class="mut">you</span>':`<button class="sm" data-uid="${u.id}" data-on="${u.active?1:0}">${u.active?'Deactivate':'Activate'}</button>`}</td></tr>`).join('')}</table></div>
+  <div class="cols"><form class="card" id="uf"><h3>New user</h3><label>Username<input id="u1" required></label><label>Password (10+)<input id="u2" type="password" minlength="10" required></label><label>Role<select id="u3"><option value="business_owner">Business Owner</option><option value="administrator">Administrator</option><option value="manager">Manager</option><option value="accountant">Accountant</option><option value="salesperson">Salesperson</option><option value="storekeeper">Storekeeper</option><option value="viewer">Viewer</option></select></label><button class="pri">Create user</button></form>
   <form class="card" id="rf2"><h3>Reset password</h3><label>User<select id="r1">${us.filter(u=>u.username!==user).map(u=>`<option value="${u.id}">${esc(u.username)}</option>`).join('')}</select></label><label>New password (10+)<input id="r2" type="password" minlength="10" required></label><button class="pri">Reset password</button></form></div>`;
+  const assignmentCard=document.createElement('div');
+  assignmentCard.className='card';
+  assignmentCard.innerHTML='<h3>Branch access</h3><p class="mut">Select one or more branches for each operational user. Their access is restricted to these branches.</p>';
+  for(const u of us){
+    if(['business_owner','administrator','admin'].includes(u.role))continue;
+    let assigned=[];
+    try{assigned=(await api('/users/'+u.id+'/branches')).branch_ids||[]}catch{if(u.branch_id)assigned=[u.branch_id]}
+    const label=document.createElement('label');
+    label.textContent=u.username+' · '+u.role;
+    const select=document.createElement('select');
+    select.multiple=true;select.size=3;select.dataset.branches=u.id;
+    for(const branch of shops.filter(b=>b.active)){
+      const option=document.createElement('option');option.value=branch.id;option.textContent=branch.name;
+      option.selected=assigned.includes(branch.id);select.append(option);
+    }
+    select.addEventListener('change',async()=>{
+      try{await api('/users/'+u.id+'/branches',{method:'POST',body:{branch_ids:[...select.selectedOptions].map(o=>+o.value)}});toast('Branch assignments saved')}
+      catch(x){toast(x.message,1);usersV()}
+    });
+    label.append(select);assignmentCard.append(label);
+  }
+  V().append(assignmentCard);
   $('#uf').onsubmit=async e=>{e.preventDefault();try{await api('/users',{method:'POST',body:{username:$('#u1').value,password:$('#u2').value,role:$('#u3').value}});toast('User created');usersV()}catch(x){toast(x.message,1)}};
   $('#rf2').onsubmit=async e=>{e.preventDefault();try{await api('/users/'+$('#r1').value+'/password',{method:'POST',body:{password:$('#r2').value}});toast('Password reset');$('#r2').value=''}catch(x){toast(x.message,1)}};
-  document.querySelectorAll('[data-branch]').forEach(s=>s.onchange=async()=>{try{await api('/users/'+s.dataset.branch+'/branch',{method:'POST',body:{branch_id:s.value?+s.value:null}});toast('Branch saved')}catch(x){toast(x.message,1);usersV()}});
+
   document.querySelectorAll('[data-uid]').forEach(b=>b.onclick=async()=>{try{await api('/users/'+b.dataset.uid+(b.dataset.on==='1'?'/deactivate':'/activate'),{method:'POST'});usersV()}catch(x){toast(x.message,1)}});
 }
 async function acct(){

@@ -31,6 +31,7 @@ pub fn required() -> bool {
 pub struct Session {
     id: i64,
     user_id: i64,
+    branch_id: Option<i64>,
     opened_at: String,
     opening_float_cents: i64,
     closed_at: Option<String>,
@@ -39,12 +40,13 @@ pub struct Session {
     variance_cents: Option<i64>,
     note: Option<String>,
 }
-const SCOLS: &str = "id, user_id, opened_at, opening_float_cents, closed_at, counted_cash_cents, expected_cash_cents, variance_cents, note";
+const SCOLS: &str = "id, user_id, branch_id, opened_at, opening_float_cents, closed_at, counted_cash_cents, expected_cash_cents, variance_cents, note";
 
 #[derive(Serialize, FromRow)]
 pub struct SessionRow {
     id: i64,
     user_id: i64,
+    branch_id: Option<i64>,
     username: String,
     opened_at: String,
     opening_float_cents: i64,
@@ -53,7 +55,7 @@ pub struct SessionRow {
     expected_cash_cents: Option<i64>,
     variance_cents: Option<i64>,
 }
-const ROW_SQL: &str = "SELECT s.id, s.user_id, u.username, s.opened_at, s.opening_float_cents, s.closed_at, \
+const ROW_SQL: &str = "SELECT s.id, s.user_id, s.branch_id, u.username, s.opened_at, s.opening_float_cents, s.closed_at, \
     s.counted_cash_cents, s.expected_cash_cents, s.variance_cents FROM cash_sessions s JOIN users u ON u.id = s.user_id";
 
 #[derive(Serialize)]
@@ -124,18 +126,25 @@ async fn totals(conn: &mut PgConnection, s: &Session) -> Result<Totals> {
 }
 
 /// The user's open till, locked in shared mode (held until the transaction ends).
-pub async fn open_session_id_shared(conn: &mut PgConnection, user_id: i64) -> Result<Option<i64>> {
+pub async fn open_session_id_for_branch_shared(conn: &mut PgConnection, user_id: i64, branch_id: i64) -> Result<Option<i64>> {
     Ok(sqlx::query_scalar(
-        "SELECT id FROM cash_sessions WHERE user_id=$1 AND closed_at IS NULL FOR SHARE",
+        "SELECT id FROM cash_sessions WHERE user_id=$1 AND branch_id=$2 AND closed_at IS NULL FOR SHARE",
     )
-    .bind(user_id)
+    .bind(user_id).bind(branch_id)
     .fetch_optional(conn)
     .await?)
+}
+
+/// The user's active till for business-level cash entries that do not belong to a sale branch.
+pub async fn open_session_id_shared(conn: &mut PgConnection, user_id: i64) -> Result<Option<i64>> {
+    Ok(sqlx::query_scalar("SELECT id FROM cash_sessions WHERE user_id=$1 AND closed_at IS NULL FOR SHARE")
+        .bind(user_id).fetch_optional(conn).await?)
 }
 
 #[derive(Deserialize)]
 pub struct OpenReq {
     opening_float_cents: i64,
+    branch_id: i64,
 }
 
 pub async fn open(
@@ -147,10 +156,15 @@ pub async fn open(
         return Err(AppError::BadRequest("opening float must be >= 0".into()));
     }
     let mut tx = db.begin().await?;
+    crate::auth::ensure_branch_access(&mut tx, &u, b.branch_id).await?;
+    let active: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM branches WHERE id=$1 AND active)")
+        .bind(b.branch_id).fetch_one(&mut *tx).await?;
+    if !active { return Err(AppError::BadRequest("branch does not exist or is inactive".into())); }
     let s = sqlx::query_as::<_, Session>(&format!(
-        "INSERT INTO cash_sessions (user_id, opening_float_cents) VALUES ($1,$2) RETURNING {SCOLS}"
+        "INSERT INTO cash_sessions (user_id, branch_id, opening_float_cents) VALUES ($1,$2,$3) RETURNING {SCOLS}"
     ))
     .bind(u.id)
+    .bind(b.branch_id)
     .bind(b.opening_float_cents)
     .fetch_one(&mut *tx)
     .await
@@ -223,7 +237,10 @@ pub async fn movement(
     };
     let mut tx = db.begin().await?;
     crate::idempotency::once(&mut tx, u.id, &idem).await?;
-    let sid = open_session_id_shared(&mut tx, u.id)
+    let branch_id: Option<i64> = sqlx::query_scalar("SELECT branch_id FROM cash_sessions WHERE user_id=$1 AND closed_at IS NULL")
+        .bind(u.id).fetch_one(&mut *tx).await?;
+    let branch_id = branch_id.ok_or_else(|| AppError::Conflict("your open till is a legacy unassigned session; close it and open a new till for a branch".into()))?;
+    let sid = open_session_id_for_branch_shared(&mut tx, u.id, branch_id)
         .await?
         .ok_or_else(|| AppError::Conflict("open a till first".into()))?;
     sqlx::query("INSERT INTO cash_movements (session_id, user_id, amount_cents, reason) VALUES ($1,$2,$3,$4)")
@@ -319,6 +336,11 @@ pub async fn force_close(
     .bind(id)
     .fetch_one(&mut *tx)
     .await?;
+    match s.branch_id {
+        Some(branch_id) => crate::auth::ensure_branch_access(&mut tx, &me, branch_id).await?,
+        None if matches!(me.role, crate::auth::Role::BusinessOwner | crate::auth::Role::Administrator | crate::auth::Role::Admin) => {},
+        None => return Err(AppError::Forbidden),
+    }
     if s.closed_at.is_some() {
         return Err(AppError::Conflict("that till is already closed".into()));
     }
@@ -356,19 +378,29 @@ pub async fn mine(
     Ok(Json(rows))
 }
 
-pub async fn all(State(db): State<Db>) -> Result<Json<Vec<SessionRow>>> {
-    let rows = sqlx::query_as::<_, SessionRow>(&format!("{ROW_SQL} ORDER BY s.id DESC LIMIT 100"))
-        .fetch_all(&db)
-        .await?;
+pub async fn all(State(db): State<Db>, Extension(u): Extension<AuthUser>) -> Result<Json<Vec<SessionRow>>> {
+    let rows = sqlx::query_as::<_, SessionRow>(&format!("{ROW_SQL}
+        WHERE (s.branch_id IS NOT NULL AND (
+            EXISTS(SELECT 1 FROM user_branch_memberships m WHERE m.user_id=$1 AND m.branch_id=s.branch_id)
+            OR EXISTS(SELECT 1 FROM users me WHERE me.id=$1 AND me.branch_id=s.branch_id)
+            OR $2 IN ('admin','business_owner','administrator')
+        )) OR (s.branch_id IS NULL AND $2 IN ('admin','business_owner','administrator'))
+        ORDER BY s.id DESC LIMIT 100"))
+        .bind(u.id).bind(u.role.as_str()).fetch_all(&db).await?;
     Ok(Json(rows))
 }
 
-pub async fn detail(State(db): State<Db>, Path(id): Path<i64>) -> Result<Json<Value>> {
+pub async fn detail(State(db): State<Db>, Extension(u): Extension<AuthUser>, Path(id): Path<i64>) -> Result<Json<Value>> {
     let mut c = db.acquire().await?;
     let s = sqlx::query_as::<_, Session>(&format!("SELECT {SCOLS} FROM cash_sessions WHERE id=$1"))
         .bind(id)
         .fetch_one(&mut *c)
         .await?;
+    match s.branch_id {
+        Some(branch_id) => crate::auth::ensure_branch_access(&mut c, &u, branch_id).await?,
+        None if matches!(u.role, crate::auth::Role::BusinessOwner | crate::auth::Role::Administrator | crate::auth::Role::Admin) => {},
+        None => return Err(AppError::Forbidden),
+    }
     let t = totals(&mut c, &s).await?;
     let username: String = sqlx::query_scalar("SELECT username FROM users WHERE id=$1")
         .bind(s.user_id)

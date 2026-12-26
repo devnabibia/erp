@@ -65,6 +65,7 @@ jobs:
         run: |
           node -e 'const fs=require("fs"); const html=fs.readFileSync("web/index.html","utf8"); const match=html.match(/<script>([\s\S]*?)<\/script>/); if(!match) throw new Error("frontend script not found"); fs.writeFileSync("/tmp/erp-frontend.js", match[1]);'
           node --check /tmp/erp-frontend.js
+          node --check web/platform.js
       - name: Install stable Rust
         uses: dtolnay/rust-toolchain@stable
         with:
@@ -77,14 +78,30 @@ jobs:
           cargo fmt --all -- --check
       - name: Compile all targets
         run: cargo check --all-targets
+      - name: Build platform control-plane binary
+        run: cargo build --bin platform
       - name: Run Rust tests
         run: cargo test --all-targets
       - name: Apply migrations to PostgreSQL 16
-        run: cargo run -- migrate
+        run: cargo run --bin erp -- migrate
+      - name: Verify database tenant isolation constraints
+        run: psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -f tests/tenant_isolation.sql
+      - name: Seed disposable second-tenant API fixtures
+        run: psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -f tests/tenant_api_fixtures.sql
       - name: Verify restricted runtime database role
         run: |
           psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -c "CREATE ROLE erp_app LOGIN PASSWORD 'ci-app-password';"
+          psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -c "CREATE ROLE platform_app LOGIN PASSWORD 'ci-platform-password';"
           psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -v app=erp_app -v owner=erp -f scripts/db-roles.sql
+          psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -f scripts/platform-db-roles.sql
+      - name: Verify platform control plane is isolated from runtime role
+        run: |
+          if psql "postgres://erp_app:ci-app-password@localhost:5432/erp" -v ON_ERROR_STOP=1 -c "SELECT 1 FROM platform.admins LIMIT 1"; then
+            echo "erp_app unexpectedly accessed platform identities"
+            exit 1
+          else
+            echo "PASS: erp_app cannot access platform identities"
+          fi
       - name: Smoke-test the server using the restricted role
         run: |
           APP_DATABASE_URL=postgres://erp_app:ci-app-password@localhost:5432/erp ./target/debug/erp > /tmp/erp-ci.log 2>&1 &
@@ -97,5 +114,20 @@ jobs:
       - name: Show server log if smoke test failed
         if: failure()
         run: cat /tmp/erp-ci.log || true
+      - name: Smoke-test the isolated platform control plane
+        run: |
+          PLATFORM_DATABASE_URL=postgres://platform_app:ci-platform-password@localhost:5432/erp PLATFORM_BOOTSTRAP_USERNAME=ci-super-admin PLATFORM_BOOTSTRAP_PASSWORD=ci-platform-password-12345 ./target/debug/platform > /tmp/platform-ci.log 2>&1 &
+          echo $! > /tmp/platform-ci.pid
+          python3 tests/platform_smoke.py
+        env:
+          PLATFORM_BASE_URL: http://127.0.0.1:3001
+          PLATFORM_ADMIN_USERNAME: ci-super-admin
+          PLATFORM_ADMIN_PASSWORD: ci-platform-password-12345
+          ERP_BASE_URL: http://127.0.0.1:3000
+          ERP_ADMIN_USERNAME: admin
+          ERP_ADMIN_PASSWORD: ci-test-password-12345
+      - name: Show platform service log if smoke test failed
+        if: failure()
+        run: cat /tmp/platform-ci.log || true
       - name: Build production Docker image
         run: docker build --pull -t nabibia-one:ci .
