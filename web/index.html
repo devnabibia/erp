@@ -149,17 +149,22 @@ button{transition:background .15s,opacity .15s,transform .05s}button:active{tran
 @media(prefers-reduced-motion:reduce){*{animation:none!important;transition:none!important}}
 @media(max-width:800px){#app header,#app header *{min-width:0}#app header{max-width:100vw;box-sizing:border-box}#app nav{max-width:100%;overflow-x:auto}}
 :focus-visible{outline:2px solid var(--hi);outline-offset:2px}.tile:not(:disabled):hover{border-color:var(--hi)}
+.login-brand{gap:18px}.login-brand .brand-mark{width:76px;height:76px;flex-basis:76px;border-radius:20px;font-size:42px}.login-brand .brand-name strong{font-size:clamp(34px,5.5vw,62px);letter-spacing:0;line-height:1.05}.login-hero h1{font-size:clamp(24px,3vw,34px);letter-spacing:-.8px}.roles{margin:0;display:grid;gap:12px}.roles div{border-left:3px solid var(--acc);padding-left:12px}.roles dt{font-weight:800;color:var(--ink)}.roles dd{margin:2px 0 0;color:var(--mut);font-size:14px;line-height:1.5}@media(max-width:720px){.login-brand{margin-bottom:14px;gap:12px}.login-brand .brand-mark{width:52px;height:52px;flex-basis:52px;font-size:30px}.login-hero h1{font-size:22px;margin-bottom:0}.login-hero{display:contents}.login-brand{margin-bottom:0}.roles{order:1}}
 </style></head>
 <body>
 <div id="app"></div><div id="toasts"></div>
 <script>
 const $=s=>document.querySelector(s), V=()=>$('#view');
+// Which business this tab is signed in to; blank means the main one.
+let biz=sessionStorage.getItem('b')??new URLSearchParams(location.search).get('b')??localStorage.getItem('b')??'';
+const realFetch=window.fetch.bind(window);
+window.fetch=(path,o={})=>realFetch(path,{...o,headers:{...o.headers,...(biz?{'x-business':biz}:{})}});
 const esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const money=c=>(c/100).toFixed(2), cents=v=>Math.round((parseFloat(v)||0)*100);
 const rank={cashier:1,manager:2,admin:3};
 let token=sessionStorage.getItem('t'), role=sessionStorage.getItem('r'), user=sessionStorage.getItem('u');
 let prods=[], stock={}, cart=[], poLines=[], custs=[], branchList=[], activeBranch=1, heldCarts=[], checkoutBusy=false, branchSwitchBusy=false;
-const heldCartKey=()=> 'nabibia_one_held_carts_'+(user||'guest');
+const heldCartKey=()=> 'nabibia_one_held_carts_'+(biz?biz+'_':'')+(user||'guest');
 function saveHeldCarts(){
   try{sessionStorage.setItem(heldCartKey(),JSON.stringify(heldCarts));}
   catch(e){toast('Could not save parked sale',1);}
@@ -206,7 +211,8 @@ async function loginRequest(body){
 function signOut(){posCache=null;stockCache.clear();token=role=user=null;sessionStorage.clear();cart=[];loginView()}
 
 function loginView(){
-  $('#app').innerHTML=`<div class="login-layout"><section class="login-hero" aria-label="Nabibia One introduction"><div class="brand-lockup login-brand"><span class="brand-mark" aria-hidden="true">N</span><span class="brand-name"><strong>Nabibia One</strong></span></div><h1>Know your stock.<span>Grow your business.</span></h1></section><div class="card login"><h3>Sign in</h3><form id="lf">
+  $('#app').innerHTML=`<div class="login-layout"><section class="login-hero" aria-label="Nabibia One introduction"><div class="brand-lockup login-brand"><span class="brand-mark" aria-hidden="true">N</span><span class="brand-name"><strong>Nabibia One</strong></span></div><h1>Know your stock.<span>Grow your business.</span></h1><dl class="roles"><div><dt>Admin</dt><dd>Everything a manager does, plus manages staff accounts and sees the audit log.</dd></div><div><dt>Manager</dt><dd>Runs stock, purchasing, returns, expenses, invoices and reports.</dd></div><div><dt>Cashier</dt><dd>Sells, issues receipts and runs their own shift and till. No credit sales or cash payouts.</dd></div></dl></section><div class="card login"><h3>Sign in</h3><form id="lf">
+  <label>Business code<input id="lb" autocomplete="organization" autocapitalize="none" placeholder="leave blank for main"></label>
   <label>Username<input id="lu" autocomplete="username" required></label>
   <label>Password<input id="lp" type="password" autocomplete="current-password" required></label>
   <button class="pri">Sign in</button></form>
@@ -221,12 +227,14 @@ function loginView(){
   $('#arf').onsubmit=async e=>{e.preventDefault();const b=$('#arf button');b.disabled=true;b.textContent='Resetting...';try{const r=await fetch('/admin/recovery',{method:'POST',headers:{'content-type':'application/json','x-admin-recovery-token':$('#art').value},body:JSON.stringify({password:$('#arp').value})});const j=await r.json().catch(()=>({}));if(r.status===401)throw new Error('Recovery is not enabled, or the token is wrong or already used');if(!r.ok)throw new Error(j.error||'Recovery failed');$('#arf').reset();$('#arf').hidden=true;toast('Admin password reset. Remove ADMIN_RECOVERY_TOKEN from Render now.')}catch(x){toast(x.message,1)}finally{b.disabled=false;b.textContent='Reset admin password'}};
   const resetToken=new URLSearchParams(location.search).get('reset');
   if(resetToken){$('#lf').hidden=true;$('#forgot-open').hidden=true;$('#forgot-form').hidden=true;$('#ar').hidden=true;$('#arf').hidden=true;const form=document.createElement('form');form.className='card';form.innerHTML='<h3>Choose a new password</h3><label>New password (10+)<input id="reset-password" type="password" minlength="10" required></label><button class="pri">Reset password</button>';$('#lf').insertAdjacentElement('afterend',form);form.onsubmit=async e=>{e.preventDefault();const b=form.querySelector('button');b.disabled=true;b.textContent='Resetting...';try{const res=await fetch('/password/reset',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({token:resetToken,password:$('#reset-password').value})});const j=await res.json().catch(()=>({}));if(!res.ok)throw new Error(j.error||'Reset link is invalid or expired');history.replaceState({},'',location.pathname);toast('Password updated. Sign in.');form.remove();$('#lf').hidden=false;$('#forgot-open').hidden=false}catch(x){toast(x.message,1)}finally{b.disabled=false;b.textContent='Reset password'}}}
+  $('#lb').value=biz;
+  $('#lb').oninput=()=>{biz=$('#lb').value.trim().toLowerCase()};
   $('#lu').focus();
   $('#lf').onsubmit=async e=>{e.preventDefault();const u=$('#lu').value,p=$('#lp').value,b=$('#lf button');b.disabled=true;b.textContent='Signing in...';try{const r=await loginRequest({username:u.trim(),password:p});finishLogin(r,u.trim())}catch(x){toast(x.message,1)}finally{b.disabled=false;b.textContent='Sign in'}};
 }
 function finishLogin(r,u){
   token=r.token;role=r.role;user=u;
-  sessionStorage.setItem('t',token);sessionStorage.setItem('r',role);sessionStorage.setItem('u',user);
+  sessionStorage.setItem('b',biz);localStorage.setItem('b',biz);sessionStorage.setItem('t',token);sessionStorage.setItem('r',role);sessionStorage.setItem('u',user);
   appView('pos');
 }
 
@@ -296,7 +304,7 @@ function drawPos(tl){
     '<label>Discount<input id="disc" type="number" min="0" step="0.01" value="0"></label>'+
     '<div class="row"><span>Total due</span><b class="pos-total" id="tot">0.00</b></div></div>'+
     '<label>Customer<select id="cust">'+customerOptions()+'</select></label>'+
-    '<label>Payment method<select id="pay"><option value="cash">Cash</option><option value="mobile">Mobile money</option><option value="card">Card</option><option value="credit">Credit sale</option></select></label>'+
+    '<label>Payment method<select id="pay"><option value="cash">Cash</option><option value="mobile">Mobile money</option><option value="card">Card</option>'+(isMgr()?'<option value="credit">Credit sale</option>':'')+'</select></label>'+
     '<div id="cash-box"><label>Cash received<input id="cash-received" type="number" min="0" step="0.01" placeholder="Received"></label><div class="row"><span>Change due</span><b id="change-due">0.00</b></div></div>'+
     '<button class="pri" id="chg" type="button">Charge</button><div id="rcpt"></div>'+
     '<div class="pos-held"><div class="pos-cart-head"><h3>Parked sales</h3><span class="mut" id="held-count">0</span></div><div id="held-list"></div></div></section></div>';
@@ -694,7 +702,7 @@ async function till(){
     const t=cur.totals,s=cur.session,st=(l,v)=>`<div class="stat"><span>${l}</span><b>${v}</b></div>`;
     h+=`<div class="stats">${st('Opened (UTC)',esc(s.opened_at.slice(11,16)))}${st('Sales on this till',t.sales_count)}${st('Cash sales',money(t.cash_sales_cents))}${st('Expected in drawer',money(t.expected_cash_cents))}</div>
     <div class="cols"><div class="card"><h3>This till</h3>${zLines(t,s)}</div>
-    <form class="card" id="tmf"><h3>Cash in / out</h3><label>Direction<select id="m1"><option value="out">Paid out (e.g. petty cash)</option><option value="in">Paid in</option></select></label>
+    <form class="card" id="tmf"><h3>Cash in / out</h3><label>Direction<select id="m1">${isMgr()?'<option value="out">Paid out (e.g. petty cash)</option>':''}<option value="in">Paid in</option></select></label>
      <label>Amount<input id="m2" type="number" step="0.01" min="0.01" required></label><label>Reason<input id="m3" required></label><button class="pri">Record</button></form>
     <form class="card" id="tcf"><h3>Close till</h3><label>Counted cash<input id="c1t" type="number" step="0.01" min="0" required></label>
      <label>Note (optional)<input id="c2t"></label><button class="pri">Close till</button></form></div>`;
@@ -940,7 +948,32 @@ async function acct(){
   $('#cf').onsubmit=async e=>{e.preventDefault();try{await api('/me/password',{method:'POST',body:{current:$('#c1').value,new:$('#c2').value}});toast('Password changed. Sign in again.');signOut()}catch(x){toast(x.message,1)}};
   $('#email-form').onsubmit=async e=>{e.preventDefault();try{await api('/me/email',{method:'POST',body:{email:$('#account-email').value.trim(),password:$('#account-email-password').value}});$('#account-email-password').value='';toast('Email saved')}catch(x){toast(x.message,1)}};
 }
-token?appView():loginView();
+/* ---------- Platform owner (/platform) ---------- */
+let ownerToken=sessionStorage.getItem('ot');
+async function ownerApi(path,body){
+  const r=await realFetch('/platform/api/'+path,{method:body?'POST':'GET',headers:{'content-type':'application/json',...(ownerToken?{Authorization:'Bearer '+ownerToken}:{})},body:body?JSON.stringify(body):undefined});
+  const j=await r.json().catch(()=>({}));
+  if(r.status===401&&ownerToken){ownerToken=null;sessionStorage.removeItem('ot');ownerLogin()}
+  if(!r.ok)throw new Error(r.status===401?'Sign in failed or expired':j.error||r.statusText);
+  return j;
+}
+function ownerLogin(){
+  $('#app').innerHTML=`<form class="card login" id="of"><h3>Platform owner</h3><label>Username<input id="ou" autocomplete="username" required></label><label>Password<input id="op" type="password" autocomplete="current-password" required></label><button class="pri">Sign in</button></form>`;
+  $('#of').onsubmit=async e=>{e.preventDefault();try{const r=await ownerApi('login',{username:$('#ou').value,password:$('#op').value});ownerToken=r.token;sessionStorage.setItem('ot',ownerToken);ownerView()}catch(x){toast(x.message,1)}};
+}
+async function ownerView(){
+  let list;try{list=await ownerApi('clients')}catch(x){return toast(x.message,1)}
+  $('#app').innerHTML=`<div style="max-width:900px;margin:0 auto;padding:16px"><div class="card"><h3>Clients</h3><table><tr><th>Business</th><th>Code</th><th>Added</th><th>Status</th><th></th></tr>${list.map(c=>`<tr><td>${esc(c.name)}</td><td>${esc(c.code)}</td><td>${esc(c.created)}</td><td>${c.active?'active':'deactivated'}</td><td><button class="sm" data-code="${esc(c.code)}" data-on="${c.active?1:0}">${c.active?'Deactivate':'Activate'}</button></td></tr>`).join('')}</table></div>
+  <div class="cols"><form class="card" id="nc"><h3>Add client</h3><label>Business name<input id="n1" required></label><label>Business code<input id="n2" pattern="[a-z][a-z0-9_]{1,29}" required></label><label>Password for their admin (10+)<input id="n3" type="password" minlength="10" autocomplete="new-password" required></label><button class="pri">Add client</button></form>
+  <form class="card" id="ra"><h3>Reset a client's admin password</h3><label>Client<select id="a1">${list.map(c=>`<option value="${esc(c.code)}">${esc(c.name)}</option>`).join('')}</select></label><label>New password (10+)<input id="a2" type="password" minlength="10" autocomplete="new-password" required></label><button class="pri">Reset password</button></form></div>
+  <button class="ghost" id="oo" type="button">Sign out</button></div>`;
+  $('#nc').onsubmit=async e=>{e.preventDefault();const b=$('#nc button');b.disabled=true;try{const r=await ownerApi('clients',{name:$('#n1').value,code:$('#n2').value,admin_password:$('#n3').value});toast('Added. They sign in with code '+r.code+', user admin');ownerView()}catch(x){toast(x.message,1);b.disabled=false}};
+  $('#ra').onsubmit=async e=>{e.preventDefault();try{await ownerApi('clients/'+$('#a1').value+'/admin-password',{password:$('#a2').value});toast('Password reset');$('#a2').value=''}catch(x){toast(x.message,1)}};
+  // Deactivating takes two clicks, so a slip does not lock a business out.
+  document.querySelectorAll('[data-code]').forEach(b=>b.onclick=async()=>{const on=b.dataset.on==='1';if(on&&!b.dataset.sure){b.dataset.sure=1;b.textContent='Click again to deactivate';return}try{await ownerApi('clients/'+b.dataset.code+(on?'/deactivate':'/activate'),{});ownerView()}catch(x){toast(x.message,1)}});
+  $('#oo').onclick=async()=>{try{await ownerApi('logout',{})}catch(e){}ownerToken=null;sessionStorage.removeItem('ot');ownerLogin()};
+}
+location.pathname==='/platform'?(ownerToken?ownerView():ownerLogin()):token?appView():loginView();
 
 // POS camera barcode scanner
 let posCameraStream=null,posCameraFrame=0,posCameraBusy=false;

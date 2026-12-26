@@ -39,11 +39,35 @@ fn quote(ident: &str) -> String {
 
 /// Gives the restricted app role its permissions. Does nothing when the app and owner are the same role.
 pub async fn grant(owner_url: &str, app_url: &str) -> anyhow::Result<()> {
+    grant_schema(owner_url, app_url, "erp").await
+}
+
+/// The platform tables: the app may use them, but its audit trail is append-only.
+pub async fn grant_platform(owner_url: &str, app_url: &str) -> anyhow::Result<()> {
+    let app = quote(&current_user(app_url).await?);
+    let mut c = PgConnection::connect(owner_url).await?;
+    let owner: String = sqlx::query_scalar("SELECT current_user::text").fetch_one(&mut c).await?;
+    if app != quote(&owner) {
+        sqlx::raw_sql(&format!(
+            "GRANT USAGE ON SCHEMA platform TO {app}; \
+             GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA platform TO {app}; \
+             GRANT USAGE ON ALL SEQUENCES IN SCHEMA platform TO {app}; \
+             REVOKE UPDATE, DELETE ON platform.audit FROM {app};"
+        ))
+        .execute(&mut c)
+        .await?;
+    }
+    Ok(())
+}
+
+pub async fn grant_schema(owner_url: &str, app_url: &str, schema: &str) -> anyhow::Result<()> {
     let app = current_user(app_url).await?;
     let mut c = PgConnection::connect(owner_url).await?;
     let owner: String = sqlx::query_scalar("SELECT current_user::text").fetch_one(&mut c).await?;
     if app != owner {
         let sql = ROLES_SQL
+            .replace("SCHEMA erp", &format!("SCHEMA {schema}"))
+            .replace("erp.", &format!("{schema}."))
             .replace(":\"app\"", &quote(&app))
             .replace(":\"owner\"", &quote(&owner));
         let mut tx = c.begin().await?;
