@@ -1,5 +1,21 @@
 use sqlx::postgres::PgPoolOptions;
-use sqlx::PgPool;
+use sqlx::{Connection, Executor, PgConnection, PgPool};
+
+/// Settings for each new connection, sent together so that they cost one round trip rather than four.
+fn session_setup(schema: &str) -> String {
+    format!(
+        "SET search_path TO {schema}; SET statement_timeout = '20s'; \
+         SET lock_timeout = '10s'; SET idle_in_transaction_session_timeout = '30s'"
+    )
+}
+
+/// Checks only connections that have sat unused, instead of adding a round trip to every query.
+fn ping_if_idle(
+    conn: &mut PgConnection,
+    meta: sqlx::pool::PoolConnectionMetadata,
+) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<bool, sqlx::Error>> + Send + '_>> {
+    Box::pin(async move { Ok(meta.idle_for.as_secs() < 30 || conn.ping().await.is_ok()) })
+}
 
 pub type Db = PgPool;
 
@@ -82,18 +98,13 @@ pub async fn client_pool(url: &str, schema: &str) -> anyhow::Result<Db> {
     Ok(PgPoolOptions::new()
         .max_connections(if main { max_connections() } else { per_client })
         .acquire_timeout(std::time::Duration::from_secs(8))
-        .idle_timeout(Some(std::time::Duration::from_secs(60)))
+        .idle_timeout(Some(std::time::Duration::from_secs(600)))
+        .test_before_acquire(false)
+        .before_acquire(ping_if_idle)
         .after_connect(move |conn, _| {
-            let path = format!("SET search_path TO {path}");
+            let setup = session_setup(&path);
             Box::pin(async move {
-                for sql in [
-                    path.as_str(),
-                    "SET statement_timeout = '20s'",
-                    "SET lock_timeout = '10s'",
-                    "SET idle_in_transaction_session_timeout = '30s'",
-                ] {
-                    sqlx::query(sql).execute(&mut *conn).await?;
-                }
+                conn.execute(setup.as_str()).await?;
                 Ok(())
             })
         })
@@ -137,16 +148,11 @@ pub async fn connect(url: &str, _migrate_url: Option<&str>) -> anyhow::Result<Db
     // Limits so that one stuck query or transaction cannot hold connections and row locks for ever.
     // Not applied to `erp migrate`, which may legitimately run for longer.
     let pool = app_pool()
+        .test_before_acquire(false)
+        .before_acquire(ping_if_idle)
         .after_connect(|conn, _meta| {
             Box::pin(async move {
-                for sql in [
-                    "SET search_path TO erp",
-                    "SET statement_timeout = '20s'",
-                    "SET lock_timeout = '10s'",
-                    "SET idle_in_transaction_session_timeout = '30s'",
-                ] {
-                    sqlx::query(sql).execute(&mut *conn).await?;
-                }
+                conn.execute(session_setup("erp").as_str()).await?;
                 Ok(())
             })
         })

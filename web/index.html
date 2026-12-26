@@ -178,12 +178,29 @@ function loadHeldCarts(){
 }
 const isMgr=()=>rank[role]>=2;
 
-function toast(m,bad){const d=document.createElement('div');d.className='toast'+(bad?' bad':'');d.textContent=m;$('#toasts').append(d);setTimeout(()=>d.remove(),3500)}
+function toast(m,bad){if(!m)return;const d=document.createElement('div');d.className='toast'+(bad?' bad':'');d.textContent=m;$('#toasts').append(d);setTimeout(()=>d.remove(),3500)}
 // A POST that got no clear answer keeps its key for 2 minutes, so pressing the button again cannot record it twice.
 const pending=new Map();
 let waiting=0;
 function busy(n){waiting+=n;document.body.classList.toggle('loading',waiting>0)}
-async function api(path,o={}){
+// Screens reuse what they loaded moments ago, so going back to a tab is instant. Any change clears it.
+const CACHE_MS=20000,cache=new Map();
+let cacheGen=0,navSeq=0;
+const forget=()=>{cacheGen++;cache.clear()};
+function api(path,o={}){
+  if((o.method||'GET')!=='GET'){forget();return request(path,o).finally(forget)}
+  const nav=navSeq,gen=cacheGen,key=biz+' '+token+' '+path;
+  let hit=cache.get(key);
+  if(o.quiet||!hit||Date.now()-hit.at>CACHE_MS){
+    const entry=hit={at:Date.now(),data:request(path,o)};
+    if(gen===cacheGen)cache.set(key,entry);
+    entry.data.catch(()=>{if(cache.get(key)===entry)cache.delete(key)});
+  }
+  // An answer for a screen the user has already left is dropped, so it cannot draw over the new one.
+  const left=()=>!o.quiet&&nav!==navSeq;
+  return hit.data.then(j=>{if(left())throw new Error('');return j},e=>{throw left()?new Error(''):e});
+}
+async function request(path,o={}){
   const method=o.method||'GET',body=o.body?JSON.stringify(o.body):undefined,sig=method==='POST'?token+path+body:null;
   let retry=sig&&pending.get(sig);
   if(sig&&(!retry||Date.now()-retry.at>120000)){retry={at:Date.now(),key:Array.from(crypto.getRandomValues(new Uint8Array(16)),b=>b.toString(16).padStart(2,'0')).join('')};pending.set(sig,retry)}
@@ -209,7 +226,7 @@ async function loginRequest(body){
   if(!r.ok)throw new Error(j.error||r.statusText);
   return j;
 }
-function signOut(){posCache=null;stockCache.clear();token=role=user=null;sessionStorage.clear();cart=[];loginView()}
+function signOut(){forget();navSeq++;posCache=null;stockCache.clear();token=role=user=null;sessionStorage.clear();cart=[];loginView()}
 
 function loginView(){
   $('#app').innerHTML=`<div class="login-layout"><section class="login-hero" aria-label="Nabibia One introduction"><div class="brand-lockup login-brand"><span class="brand-mark" aria-hidden="true">N</span><span class="brand-name"><strong>Nabibia One</strong></span></div><h1>Know your stock.<span>Grow your business.</span></h1><dl class="roles"><div><dt>Admin</dt><dd>Everything a manager does, plus manages staff accounts and sees the audit log.</dd></div><div><dt>Manager</dt><dd>Runs stock, purchasing, returns, expenses, invoices and reports.</dd></div><div><dt>Cashier</dt><dd>Sells, issues receipts and runs their own shift and till. No credit sales or cash payouts.</dd></div></dl></section><div class="card login"><h3>Sign in</h3><form id="lf">
@@ -250,8 +267,13 @@ function appView(initialTab='pos'){
 }
 async function show(t){
   document.querySelectorAll('#nav button').forEach(b=>b.classList.toggle('on',b.dataset.t===t));
-  const view=$('#view');view?.classList.add('switching');
-  try{await tabs.find(x=>x[0]===t)[3]()}catch(e){toast(e.message,1)}finally{view?.classList.remove('switching')}
+  const nav=++navSeq,view=$('#view');
+  // Respond to the click at once; the screen replaces this as soon as its data is in.
+  view.innerHTML='<p class="mut">Loading…</p>';
+  try{await tabs.find(x=>x[0]===t)[3]()}catch(e){
+    if(nav!==navSeq)return;
+    view.innerHTML='<p class="mut">Could not load. Press the tab to try again.</p>';toast(e.message,1);
+  }
 }
 
 /* ---------- POS ---------- */
@@ -564,7 +586,7 @@ async function stockV(){
 
 /* ---------- Branches ---------- */
 async function branchesV(){
-  const [branches,transfers]=await Promise.all([api('/branches'),api('/stock-transfers')]);
+  const [branches,transfers,products]=await Promise.all([api('/branches'),api('/stock-transfers'),api('/products')]);
   const active=branches.filter(b=>b.active);
   const branchOptions=active.map(b=>`<option value="${b.id}">${esc(b.name)} · ${esc(b.code)}</option>`).join('');
   V().innerHTML=`<div class="card"><h3>Branches</h3>
@@ -584,8 +606,7 @@ async function branchesV(){
     $('#branch-stock').innerHTML=`<table><tr><th>SKU</th><th>Product</th><th class="num">On hand</th><th class="num">Reorder at</th></tr>`+
       rows.map(x=>`<tr class="${x.on_hand<=x.reorder_level?'low':''}"><td>${esc(x.sku)}</td><td>${esc(x.name)}</td><td class="num">${x.on_hand}</td><td class="num">${x.reorder_level}</td></tr>`).join('')+'</table>';}catch(e){toast(e.message,1)}};
   $('#bs').onchange=loadStock;await loadStock();
-  const products=await api('/products');
-  $('#btp').innerHTML=products.filter(p=>p.active).map(p=>`<option value="${p.id}">${esc(p.name)} · ${esc(p.sku)}</option>`).join('');
+    $('#btp').innerHTML=products.filter(p=>p.active).map(p=>`<option value="${p.id}">${esc(p.name)} · ${esc(p.sku)}</option>`).join('');
   $('#bf').onsubmit=async e=>{e.preventDefault();try{await api('/branches',{method:'POST',body:{code:$('#bc').value,name:$('#bn').value,address:$('#ba').value||null}});toast('Branch created');branchesV()}catch(x){toast(x.message,1)}};
   $('#btf').onsubmit=async e=>{e.preventDefault();if($('#btfrom').value===$('#btto').value)return toast('Choose two different branches',1);
     try{await api('/stock-transfers',{method:'POST',body:{from_branch_id:+$('#btfrom').value,to_branch_id:+$('#btto').value,product_id:+$('#btp').value,qty:+$('#btq').value,note:$('#btn').value||null}});
@@ -727,8 +748,7 @@ function zLines(t,s){
     ln('Card sales (not in drawer)',money(t.card_sales_cents))+ln('Mobile sales (not in drawer)',money(t.mobile_sales_cents))+ln('Credit sales (not in drawer)',money(t.credit_sales_cents));
 }
 async function till(){
-  const [cur,mine]=await Promise.all([api('/till/current'),api('/till/mine')]);
-  const all=isMgr()?await api('/till/sessions'):[];
+  const [cur,mine,all]=await Promise.all([api('/till/current'),api('/till/mine'),isMgr()?api('/till/sessions'):[]]);
   let h='';
   if(lastZ){const z=lastZ;lastZ=null;
     h+=`<div class="card"><h3>Till closed</h3>${zLines(z.totals,z.session)}<div class="row"><span>Counted</span><b>${money(z.session.counted_cash_cents)}</b></div>
@@ -966,7 +986,7 @@ async function auditV(){
 
 /* ---------- Users & account ---------- */
 async function usersV(){
-  const us=await api('/users'),shops=await api('/branches');
+  const [us,shops]=await Promise.all([api('/users'),api('/branches')]);
   V().innerHTML=`<div class="card"><table><tr><th>User</th><th>Role</th><th>Status</th><th>Sells at</th><th></th></tr>${us.map(u=>`<tr><td>${esc(u.username)}</td><td>${esc(u.role)}</td><td>${u.active?'active':'disabled'}</td><td>${u.role==='cashier'?`<select data-branch="${u.id}"><option value="">Main Branch</option>${shops.map(b=>`<option value="${b.id}" ${b.id===u.branch_id?'selected':''}>${esc(b.name)}</option>`).join('')}</select>`:'Any branch'}</td><td>${u.username===user?'<span class="mut">you</span>':`<button class="sm" data-uid="${u.id}" data-on="${u.active?1:0}">${u.active?'Deactivate':'Activate'}</button>`}</td></tr>`).join('')}</table></div>
   <div class="cols"><form class="card" id="uf"><h3>New user</h3><label>Username<input id="u1" required></label><label>Password (10+)<input id="u2" type="password" minlength="10" required></label><label>Role<select id="u3"><option>cashier</option><option>manager</option><option>admin</option></select></label><button class="pri">Create user</button></form>
   <form class="card" id="rf2"><h3>Reset password</h3><label>User<select id="r1">${us.filter(u=>u.username!==user).map(u=>`<option value="${u.id}">${esc(u.username)}</option>`).join('')}</select></label><label>New password (10+)<input id="r2" type="password" minlength="10" required></label><button class="pri">Reset password</button></form></div>`;

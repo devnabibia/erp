@@ -12,7 +12,12 @@ use axum::{
 use serde::Deserialize;
 use serde_json::{json, Value};
 use sqlx::{Connection, PgConnection};
-use std::{collections::HashMap, net::SocketAddr, sync::Arc};
+use std::{
+    collections::HashMap,
+    net::SocketAddr,
+    sync::{Arc, Mutex, OnceLock},
+    time::{Duration, Instant},
+};
 use tokio::sync::RwLock;
 use tower::ServiceExt;
 
@@ -91,6 +96,15 @@ pub struct Platform {
 }
 type Shared = Arc<Platform>;
 
+/// How long a business found to be active is trusted without asking the database again. Deactivating
+/// on this instance takes effect at once; other instances follow within this time.
+const ACTIVE_FOR: Duration = Duration::from_secs(15);
+
+fn recently_active() -> &'static Mutex<HashMap<String, Instant>> {
+    static M: OnceLock<Mutex<HashMap<String, Instant>>> = OnceLock::new();
+    M.get_or_init(Default::default)
+}
+
 /// Sends a request to the business named in X-Business, if it is active.
 /// The header only chooses where to look: a session token is valid only inside its own business.
 pub async fn dispatch(State(p): State<Shared>, req: Request<Body>) -> Result<Response> {
@@ -101,6 +115,16 @@ pub async fn dispatch(State(p): State<Shared>, req: Request<Body>) -> Result<Res
         .map(|v| v.trim().to_lowercase())
         .filter(|v| !v.is_empty())
         .unwrap_or_else(|| MAIN.into());
+    let fresh = recently_active()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .get(&code)
+        .is_some_and(|at| at.elapsed() < ACTIVE_FOR);
+    if fresh {
+        if let Some(router) = p.routers.read().await.get(&code).cloned() {
+            return Ok(router.oneshot(req).await.into_response());
+        }
+    }
     let row: Option<(String, bool)> = sqlx::query_as("SELECT schema_name, active FROM clients WHERE code=$1")
         .bind(&code)
         .fetch_optional(&p.control)
@@ -111,6 +135,10 @@ pub async fn dispatch(State(p): State<Shared>, req: Request<Body>) -> Result<Res
     if !active {
         return Ok((StatusCode::FORBIDDEN, Json(json!({"error": "this business account is deactivated"}))).into_response());
     }
+    recently_active()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .insert(code.clone(), Instant::now());
     let cached = p.routers.read().await.get(&code).cloned();
     let router = match cached {
         Some(r) => r,
@@ -311,6 +339,7 @@ async fn schema_of(p: &Platform, code: &str) -> Result<String> {
 async fn set_active(p: &Platform, code: &str, on: bool) -> Result<Json<Value>> {
     let schema = schema_of(p, code).await?;
     sqlx::query("UPDATE clients SET active=$1 WHERE code=$2").bind(on).bind(code).execute(&p.control).await?;
+    recently_active().lock().unwrap_or_else(|e| e.into_inner()).remove(code);
     if !on {
         // Signed-in staff must sign in again if the client is reactivated. No business data is touched.
         sqlx::query(&format!("DELETE FROM {schema}.sessions")).execute(&p.control).await?;

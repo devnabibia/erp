@@ -8,9 +8,12 @@
 use crate::{db::Db, error::Result};
 use axum::{
     extract::Request,
-    http::{header::HeaderName, HeaderMap, HeaderValue},
+    http::{
+        header::{HeaderName, CACHE_CONTROL, ETAG, IF_NONE_MATCH},
+        HeaderMap, HeaderValue, StatusCode,
+    },
     middleware::Next,
-    response::Response,
+    response::{Html, IntoResponse, Response},
 };
 use base64::{engine::general_purpose::STANDARD, Engine};
 use sha2::{Digest, Sha256};
@@ -20,6 +23,24 @@ use std::{
 };
 
 pub const INDEX_HTML: &str = include_str!("../web/index.html");
+
+/// The page holds no business data, so the browser may keep it and only ask whether it has changed.
+pub async fn page(req: HeaderMap) -> Response {
+    static TAG: OnceLock<String> = OnceLock::new();
+    let tag = TAG.get_or_init(|| {
+        format!("W/\"{}\"", STANDARD.encode(Sha256::digest(INDEX_HTML.as_bytes())))
+    });
+    let cache = [(CACHE_CONTROL, "no-cache"), (ETAG, tag.as_str())];
+    let unchanged = req
+        .get(IF_NONE_MATCH)
+        .and_then(|v| v.to_str().ok())
+        .is_some_and(|v| v.split(',').any(|t| t.trim() == tag));
+    if unchanged {
+        (StatusCode::NOT_MODIFIED, cache).into_response()
+    } else {
+        (cache, Html(INDEX_HTML)).into_response()
+    }
+}
 
 fn env_is(name: &str, v: &str) -> bool {
     std::env::var(name)

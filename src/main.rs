@@ -290,10 +290,9 @@ async fn main() -> anyhow::Result<()> {
         routers: Default::default(),
         build: business_router,
     });
-    let page = || async { axum::response::Html(security::INDEX_HTML) };
     let app = Router::new()
-        .route("/", get(page))
-        .route("/platform", get(page))
+        .route("/", get(security::page))
+        .route("/platform", get(security::page))
         .route("/health", get(health))
         .route("/ready", get(ready).with_state(main_db.clone()))
         .merge(platform::routes())
