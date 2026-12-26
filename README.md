@@ -16,7 +16,7 @@ Configure `APP_DATABASE_URL` for the restricted runtime role, `DATABASE_URL` (or
 
 Open http://localhost:3000 for the web UI (embedded in the binary from `web/index.html`, no separate frontend build step). The interface includes Overview, POS, Transactions, Stock, Branches, Purchasing, Returns, Till, Shifts, Expenses, Invoices, Supplier Bills, Contacts, Reports, Users, Audit and Account. Tabs and actions depend on the signed-in role.
 
-Cashiers can sell, manage their own shifts and tills, and review their own receipts. Managers can manage catalogue, purchasing, stock, branches, expenses, invoices, supplier bills and reports. Admins can manage users, password resets and audit history.
+Cashiers can sell (including credit sales and discounts), pay cash out of their till, manage their own shifts and tills, and view all receipts. Managers can manage catalogue, purchasing, stock, branches, expenses, invoices, supplier bills and reports. Admins can manage users, password resets and audit history.
 
 Money is integer cents everywhere. Stock is an append-only ledger (`stock_movements`);
 on-hand = SUM(qty). Purchases, sales, returns and adjustments all write to it, inside transactions. Checkout snapshots each line's unit cost; returns reverse revenue/payment and COGS using that snapshot. Receiving a purchase order debits inventory and credits Goods received not invoiced (2050); the supplier bill moves that amount to accounts payable. Stock cost is a weighted average across branches. A return on a credit sale pays back anything paid beyond what is still owed (`refund_method`, default: the latest payment's method). Negative stock adjustments post inventory shrinkage expense; positive adjustments post inventory gains. Historical sale costs migrated from current product costs are estimates because original checkout costs were not retained.
@@ -80,7 +80,7 @@ Tokens are stored hashed, passwords with Argon2, and each sale records the cashi
 
 | Role | Can do |
 |---|---|
-| cashier | `/me`, `/logout`, view products and branch stock, customers, ring up sales, view own receipts, manage own shifts and till |
+| cashier | `/me`, `/logout`, view products and branch stock, customers, ring up sales (including credit and discounts), view all sales and receipts, manage own shifts and till including cash out |
 | manager | all cashier + manage products, suppliers, customers, branches, purchase orders/receiving, stock adjustments/transfers, returns, reports, expenses, customer invoices/payments, supplier bills/payments, and shop-wide shifts/tills |
 | admin | all manager + `POST/GET /users`, activate/deactivate users, reset passwords, reset MFA, and search the audit log |
 

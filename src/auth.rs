@@ -363,7 +363,7 @@ pub struct SetBranch {
     branch_id: Option<i64>,
 }
 
-/// Restricts a cashier's sales to one branch; null removes the restriction.
+/// Sets the branch a user sells at by default; null clears it.
 pub async fn set_branch(
     State(db): State<Db>,
     Extension(me): Extension<AuthUser>,

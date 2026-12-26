@@ -92,6 +92,7 @@ tr.low td{background:var(--lowbg)}
 .pos-cart-head{display:flex;align-items:center;justify-content:space-between;gap:8px}
 .pos-cart-head h3{margin:0 0 8px}
 .pos-line{padding:10px 0;border-bottom:1px solid var(--line)}
+.pos-line.just-added{animation:added .7s ease-out}@keyframes added{from{background:rgba(34,160,90,.28)}}
 .pos-line-name{display:flex;flex-direction:column;gap:2px}.pos-line-name small,.pos-held-row small{color:var(--mut);font-size:12px}
 .pos-line-controls{display:flex;align-items:center;gap:6px;margin-top:7px;flex-wrap:wrap}
 .pos-qty{width:58px!important;text-align:center;padding:5px!important}
@@ -256,8 +257,8 @@ async function show(t){
 /* ---------- POS ---------- */
 // Kept between visits so the POS opens at once; refreshed in the background each time. Cleared on sign out.
 let posCache=null,posLoad=0,stockSeq=0;
-const byId=new Map(),stockCache=new Map(),GRID_MAX=60;
-function setProducts(list){prods=list;byId.clear();for(const p of list){p.find=(p.name+' '+p.sku+' '+(p.barcode||'')).toLowerCase();byId.set(p.id,p)}}
+const byId=new Map(),byCode=new Map(),stockCache=new Map(),GRID_MAX=60;
+function setProducts(list){prods=list;byId.clear();byCode.clear();for(const p of list){if(p.active){byCode.set(p.sku.toLowerCase(),p);if(p.barcode)byCode.set(p.barcode.toLowerCase(),p)}p.find=(p.name+' '+p.sku+' '+(p.barcode||'')).toLowerCase();byId.set(p.id,p)}}
 function setStock(branch,rows){stockSeq++;const map=Object.fromEntries(rows.map(i=>[i.product_id,i.on_hand]));stockCache.set(branch,map);if(branch===activeBranch)stock=map}
 async function fetchPos(quiet){
   const get=path=>api(path,{quiet});
@@ -265,8 +266,9 @@ async function fetchPos(quiet){
   // Stock is requested alongside everything else, on the assumption that the branch has not changed.
   const [p,branches,cu,tl,mine,inv]=await Promise.all([get('/products'),get('/branches'),get('/customers'),get('/till/current').catch(()=>({open:false})),get('/me'),get('/branches/'+branch+'/stock').catch(()=>null)]);
   let list=branches.filter(b=>b.active);
-  if(role==='cashier'&&mine.branch_id)list=list.filter(b=>b.id===mine.branch_id);
-  const use=list.some(b=>b.id===activeBranch)?activeBranch:list[0]?.id||1;
+  // First load after sign-in starts at the user's default branch.
+  const want=!posCache&&mine.branch_id?mine.branch_id:activeBranch;
+  const use=list.some(b=>b.id===want)?want:list[0]?.id||1;
   let rows=use===branch?inv:null;
   if(!rows)rows=await get('/branches/'+use+'/stock');
   setProducts(p);custs=cu;branchList=list;activeBranch=use;
@@ -304,7 +306,7 @@ function drawPos(tl){
     '<label>Discount<input id="disc" type="number" min="0" step="0.01" value="0"></label>'+
     '<div class="row"><span>Total due</span><b class="pos-total" id="tot">0.00</b></div></div>'+
     '<label>Customer<select id="cust">'+customerOptions()+'</select></label>'+
-    '<label>Payment method<select id="pay"><option value="cash">Cash</option><option value="mobile">Mobile money</option><option value="card">Card</option>'+(isMgr()?'<option value="credit">Credit sale</option>':'')+'</select></label>'+
+    '<label>Payment method<select id="pay"><option value="cash">Cash</option><option value="mobile">Mobile money</option><option value="card">Card</option>'+'<option value="credit">Credit sale</option>'+'</select></label>'+
     '<div id="cash-box"><label>Cash received<input id="cash-received" type="number" min="0" step="0.01" placeholder="Received"></label><div class="row"><span>Change due</span><b id="change-due">0.00</b></div></div>'+
     '<button class="pri" id="chg" type="button">Charge</button><div id="rcpt"></div>'+
     '<div class="pos-held"><div class="pos-cart-head"><h3>Parked sales</h3><span class="mut" id="held-count">0</span></div><div id="held-list"></div></div></section></div>';
@@ -324,16 +326,14 @@ function drawPos(tl){
     }catch(e){select.value=String(previousBranch);toast(e.message,1)}
     finally{branchSwitchBusy=false;if($('#pos-branch'))select.disabled=false}
   };
-  $('#q').oninput=drawGrid;
+  $('#q').oninput=()=>{clearTimeout(gridTimer);gridTimer=setTimeout(drawGrid,100)};
   $('#grid').onclick=e=>{const tile=e.target.closest('[data-id]');if(tile)addToCart(+tile.dataset.id)};
   $('#q').onkeydown=e=>{
     if(e.key!=='Enter')return;
+    e.preventDefault();clearTimeout(gridTimer);
     const value=e.target.value.trim();if(!value)return;
-    const lower=value.toLowerCase(),active=prods.filter(p=>p.active);
-    const hit=active.find(p=>(p.barcode||'')===value||p.sku.toLowerCase()===lower)||
-      (()=>{const found=active.filter(p=>(p.name+' '+p.sku+' '+(p.barcode||'')).toLowerCase().includes(lower));return found.length===1?found[0]:null})();
-    if(!hit){toast('No match',1);return}
-    addToCart(hit.id);e.target.value='';drawGrid();e.target.focus();
+    if(scanCode(value)){e.target.value='';if($('#grid').dataset.q)drawGrid()}
+    else{e.target.select();drawGrid()}
   };
   $('#disc').oninput=drawCart;
   $('#cash-received').oninput=drawCashChange;
@@ -346,6 +346,7 @@ function drawPos(tl){
 function drawGrid(){
   if(!$('#grid'))return;
   const q=$('#q').value.toLowerCase(),shown=[];let more=false;
+  $('#grid').dataset.q=q;
   for(const p of prods){
     if(!p.active||!p.find.includes(q))continue;
     if(shown.length===GRID_MAX){more=true;break}
@@ -355,16 +356,52 @@ function drawGrid(){
     '<button class="tile" type="button" data-id="'+p.id+'" '+((stock[p.id]||0)>0?'':'disabled')+'><b>'+esc(p.name)+'</b><span>'+money(p.price_cents)+'</span><small>'+esc(p.sku)+' · '+(stock[p.id]||0)+' in stock</small></button>'
   ).join('')+(more?'<p class="mut">Search to see more</p>':shown.length?'':'<p class="mut">No products</p>');
 }
+// Adds the product for a scanned or typed code. A name works when it matches exactly one product.
+function scanCode(value){
+  const lower=value.toLowerCase();
+  let hit=byCode.get(lower);
+  if(!hit&&!/^\d{8,}$/.test(value)){const found=prods.filter(p=>p.active&&p.find.includes(lower));if(found.length===1)hit=found[0]}
+  if(!hit){toast('No product matches '+value,1);beep(false);return false}
+  const added=addToCart(hit.id);beep(added);return added;
+}
+let gridTimer,audio;
+function beep(ok){
+  try{
+    audio=audio||new AudioContext();audio.resume();
+    const o=audio.createOscillator(),g=audio.createGain();
+    o.frequency.value=ok?1200:220;g.gain.value=0.08;o.connect(g).connect(audio.destination);
+    o.start();o.stop(audio.currentTime+(ok?0.07:0.25));
+  }catch(e){}
+}
+// Keeps scans working when the search box does not have focus. A scanner types much faster than a person.
+let burst={text:'',at:0,field:null,before:''};
+document.addEventListener('keydown',e=>{
+  const q=$('#q');
+  if(!q||!$('#grid')||e.ctrlKey||e.metaKey||e.altKey||e.target===q)return;
+  const t=e.target,fast=e.timeStamp-burst.at<50;
+  if(e.key.length===1){
+    if(!t.matches('input,textarea')){if(e.key!==' ')q.focus();return}
+    if(!fast||burst.field!==t)burst={text:'',at:0,field:t,before:t.value};
+    burst.text+=e.key;burst.at=e.timeStamp;
+  }else if(e.key==='Enter'&&fast&&burst.field===t&&burst.text.length>=4){
+    e.preventDefault();
+    t.value=burst.before;t.dispatchEvent(new Event('input'));
+    scanCode(burst.text);burst.text='';q.focus();
+  }
+},true);
 function addToCart(id){
-  if(branchSwitchBusy)return toast('Please wait',1);
+  if(branchSwitchBusy||checkoutBusy){toast('Please wait, then scan again',1);return false}
   const product=prods.find(p=>p.id===id);if(!product)return;
   const line=cart.find(x=>x.id===id),next=(line?line.qty:0)+1;
-  if(next>(stock[id]||0))return toast('Not enough stock for '+product.name,1);
+  if(next>(stock[id]||0)){toast('Not enough stock for '+product.name,1);return false}
   if(line)line.qty=next;else cart.push({id:id,qty:1});
   drawCart();
+  const row=$('#cart [data-qty="'+id+'"]')?.closest('.pos-line');
+  if(row){row.classList.add('just-added');row.scrollIntoView({block:'nearest'})}
+  return true;
 }
 function setCartQty(id,value){
-  if(branchSwitchBusy)return toast('Please wait',1);
+  if(branchSwitchBusy||checkoutBusy)return toast('Please wait',1);
   const line=cart.find(x=>x.id===id);if(!line)return;
   const qty=Math.floor(Number(value));
   if(!Number.isFinite(qty)||qty<=0){cart=cart.filter(x=>x.id!==id);drawCart();return}
@@ -372,7 +409,7 @@ function setCartQty(id,value){
   line.qty=qty;drawCart();
 }
 function cartTotals(){
-  const products=Object.fromEntries(byId);
+  const products=Object.fromEntries(cart.map(l=>[l.id,byId.get(l.id)]));
   const subtotal=cart.reduce((sum,line)=>sum+(products[line.id]?.price_cents||0)*line.qty,0);
   const discount=cents($('#disc')?.value||0);
   return {products:products,subtotal:subtotal,discount:discount,total:Math.max(0,subtotal-discount)};
@@ -702,7 +739,7 @@ async function till(){
     const t=cur.totals,s=cur.session,st=(l,v)=>`<div class="stat"><span>${l}</span><b>${v}</b></div>`;
     h+=`<div class="stats">${st('Opened (UTC)',esc(s.opened_at.slice(11,16)))}${st('Sales on this till',t.sales_count)}${st('Cash sales',money(t.cash_sales_cents))}${st('Expected in drawer',money(t.expected_cash_cents))}</div>
     <div class="cols"><div class="card"><h3>This till</h3>${zLines(t,s)}</div>
-    <form class="card" id="tmf"><h3>Cash in / out</h3><label>Direction<select id="m1">${isMgr()?'<option value="out">Paid out (e.g. petty cash)</option>':''}<option value="in">Paid in</option></select></label>
+    <form class="card" id="tmf"><h3>Cash in / out</h3><label>Direction<select id="m1"><option value="out">Paid out (e.g. petty cash)</option><option value="in">Paid in</option></select></label>
      <label>Amount<input id="m2" type="number" step="0.01" min="0.01" required></label><label>Reason<input id="m3" required></label><button class="pri">Record</button></form>
     <form class="card" id="tcf"><h3>Close till</h3><label>Counted cash<input id="c1t" type="number" step="0.01" min="0" required></label>
      <label>Note (optional)<input id="c2t"></label><button class="pri">Close till</button></form></div>`;
@@ -728,13 +765,13 @@ async function till(){
 /* ---------- Transactions ---------- */
 async function transactions(){
   const [sales,products]=await Promise.all([
-    api(isMgr()?'/sales':'/sales/mine'),api('/products')
+    api('/transactions'),api('/products')
   ]);
   const names=Object.fromEntries(products.map(p=>[p.id,p.name]));
   V().innerHTML=`<div class="card">
     <div class="cols"><label>Search transaction<input id="txq" placeholder="Sale # or payment"></label>
     <label>Payment method<select id="txpay"><option value="">All methods</option><option value="cash">Cash</option><option value="card">Card</option><option value="mobile">Mobile</option></select></label></div>
-    <p class="mut">${isMgr()?'Last 100':'Your last 100'}</p>
+    <p class="mut">Last 100</p>
     <div id="txrows"></div><div id="txdetail"></div></div>`;
   const draw=()=>{
     const q=$('#txq').value.trim().toLowerCase(),method=$('#txpay').value;
@@ -930,7 +967,7 @@ async function auditV(){
 /* ---------- Users & account ---------- */
 async function usersV(){
   const us=await api('/users'),shops=await api('/branches');
-  V().innerHTML=`<div class="card"><table><tr><th>User</th><th>Role</th><th>Status</th><th>Sells at</th><th></th></tr>${us.map(u=>`<tr><td>${esc(u.username)}</td><td>${esc(u.role)}</td><td>${u.active?'active':'disabled'}</td><td>${u.role==='cashier'?`<select data-branch="${u.id}"><option value="">Any branch</option>${shops.map(b=>`<option value="${b.id}" ${b.id===u.branch_id?'selected':''}>${esc(b.name)}</option>`).join('')}</select>`:'Any branch'}</td><td>${u.username===user?'<span class="mut">you</span>':`<button class="sm" data-uid="${u.id}" data-on="${u.active?1:0}">${u.active?'Deactivate':'Activate'}</button>`}</td></tr>`).join('')}</table></div>
+  V().innerHTML=`<div class="card"><table><tr><th>User</th><th>Role</th><th>Status</th><th>Sells at</th><th></th></tr>${us.map(u=>`<tr><td>${esc(u.username)}</td><td>${esc(u.role)}</td><td>${u.active?'active':'disabled'}</td><td>${u.role==='cashier'?`<select data-branch="${u.id}"><option value="">Main Branch</option>${shops.map(b=>`<option value="${b.id}" ${b.id===u.branch_id?'selected':''}>${esc(b.name)}</option>`).join('')}</select>`:'Any branch'}</td><td>${u.username===user?'<span class="mut">you</span>':`<button class="sm" data-uid="${u.id}" data-on="${u.active?1:0}">${u.active?'Deactivate':'Activate'}</button>`}</td></tr>`).join('')}</table></div>
   <div class="cols"><form class="card" id="uf"><h3>New user</h3><label>Username<input id="u1" required></label><label>Password (10+)<input id="u2" type="password" minlength="10" required></label><label>Role<select id="u3"><option>cashier</option><option>manager</option><option>admin</option></select></label><button class="pri">Create user</button></form>
   <form class="card" id="rf2"><h3>Reset password</h3><label>User<select id="r1">${us.filter(u=>u.username!==user).map(u=>`<option value="${u.id}">${esc(u.username)}</option>`).join('')}</select></label><label>New password (10+)<input id="r2" type="password" minlength="10" required></label><button class="pri">Reset password</button></form></div>`;
   $('#uf').onsubmit=async e=>{e.preventDefault();try{await api('/users',{method:'POST',body:{username:$('#u1').value,password:$('#u2').value,role:$('#u3').value}});toast('User created');usersV()}catch(x){toast(x.message,1)}};

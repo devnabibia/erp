@@ -221,9 +221,6 @@ pub async fn movement(
             ))
         }
     };
-    if signed < 0 && u.role == crate::auth::Role::Cashier {
-        return Err(AppError::BadRequest("paying cash out of the till needs a manager".into()));
-    }
     let mut tx = db.begin().await?;
     crate::idempotency::once(&mut tx, u.id, &idem).await?;
     let sid = open_session_id_shared(&mut tx, u.id)
