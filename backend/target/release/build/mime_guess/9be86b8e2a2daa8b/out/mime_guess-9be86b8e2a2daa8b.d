@@ -1,0 +1,12 @@
+C:\Users\nange\Downloads\supermarket-erp\supermarket-erp\backend\target\release\build\mime_guess/9be86b8e2a2daa8b\out\mime_guess-9be86b8e2a2daa8b.d: C:\Users\nange\.cargo\registry\src\index.crates.io-1949cf8c6b5b557f\mime_guess-2.0.5\src\lib.rs C:\Users\nange\.cargo\registry\src\index.crates.io-1949cf8c6b5b557f\mime_guess-2.0.5\src\impl_bin_search.rs C:\Users\nange\.cargo\registry\src\index.crates.io-1949cf8c6b5b557f\mime_guess-2.0.5\src\mime_types.rs C:\Users\nange\Downloads\supermarket-erp\supermarket-erp\backend\target\release\build\mime_guess/eef1fefcd65fff81\out\mime_types_generated.rs
+
+C:\Users\nange\Downloads\supermarket-erp\supermarket-erp\backend\target\release\build\mime_guess/9be86b8e2a2daa8b\out\libmime_guess-9be86b8e2a2daa8b.rlib: C:\Users\nange\.cargo\registry\src\index.crates.io-1949cf8c6b5b557f\mime_guess-2.0.5\src\lib.rs C:\Users\nange\.cargo\registry\src\index.crates.io-1949cf8c6b5b557f\mime_guess-2.0.5\src\impl_bin_search.rs C:\Users\nange\.cargo\registry\src\index.crates.io-1949cf8c6b5b557f\mime_guess-2.0.5\src\mime_types.rs C:\Users\nange\Downloads\supermarket-erp\supermarket-erp\backend\target\release\build\mime_guess/eef1fefcd65fff81\out\mime_types_generated.rs
+
+C:\Users\nange\Downloads\supermarket-erp\supermarket-erp\backend\target\release\build\mime_guess/9be86b8e2a2daa8b\out\libmime_guess-9be86b8e2a2daa8b.rmeta: C:\Users\nange\.cargo\registry\src\index.crates.io-1949cf8c6b5b557f\mime_guess-2.0.5\src\lib.rs C:\Users\nange\.cargo\registry\src\index.crates.io-1949cf8c6b5b557f\mime_guess-2.0.5\src\impl_bin_search.rs C:\Users\nange\.cargo\registry\src\index.crates.io-1949cf8c6b5b557f\mime_guess-2.0.5\src\mime_types.rs C:\Users\nange\Downloads\supermarket-erp\supermarket-erp\backend\target\release\build\mime_guess/eef1fefcd65fff81\out\mime_types_generated.rs
+
+C:\Users\nange\.cargo\registry\src\index.crates.io-1949cf8c6b5b557f\mime_guess-2.0.5\src\lib.rs:
+C:\Users\nange\.cargo\registry\src\index.crates.io-1949cf8c6b5b557f\mime_guess-2.0.5\src\impl_bin_search.rs:
+C:\Users\nange\.cargo\registry\src\index.crates.io-1949cf8c6b5b557f\mime_guess-2.0.5\src\mime_types.rs:
+C:\Users\nange\Downloads\supermarket-erp\supermarket-erp\backend\target\release\build\mime_guess/eef1fefcd65fff81\out\mime_types_generated.rs:
+
+# env-dep:MIME_TYPES_GENERATED_PATH=C:\\Users\\nange\\Downloads\\supermarket-erp\\supermarket-erp\\backend\\target\\release\\build\\mime_guess/eef1fefcd65fff81\\out\\mime_types_generated.rs

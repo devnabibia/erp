@@ -1,0 +1,10 @@
+C:\Users\nange\Downloads\supermarket-erp\supermarket-erp\backend\target\release\build\unicase/0d3393aefb958760\out\unicase-0d3393aefb958760.d: C:\Users\nange\.cargo\registry\src\index.crates.io-1949cf8c6b5b557f\unicase-2.10.0\src\lib.rs C:\Users\nange\.cargo\registry\src\index.crates.io-1949cf8c6b5b557f\unicase-2.10.0\src\ascii.rs C:\Users\nange\.cargo\registry\src\index.crates.io-1949cf8c6b5b557f\unicase-2.10.0\src\unicode\mod.rs C:\Users\nange\.cargo\registry\src\index.crates.io-1949cf8c6b5b557f\unicase-2.10.0\src\unicode\map.rs
+
+C:\Users\nange\Downloads\supermarket-erp\supermarket-erp\backend\target\release\build\unicase/0d3393aefb958760\out\libunicase-0d3393aefb958760.rlib: C:\Users\nange\.cargo\registry\src\index.crates.io-1949cf8c6b5b557f\unicase-2.10.0\src\lib.rs C:\Users\nange\.cargo\registry\src\index.crates.io-1949cf8c6b5b557f\unicase-2.10.0\src\ascii.rs C:\Users\nange\.cargo\registry\src\index.crates.io-1949cf8c6b5b557f\unicase-2.10.0\src\unicode\mod.rs C:\Users\nange\.cargo\registry\src\index.crates.io-1949cf8c6b5b557f\unicase-2.10.0\src\unicode\map.rs
+
+C:\Users\nange\Downloads\supermarket-erp\supermarket-erp\backend\target\release\build\unicase/0d3393aefb958760\out\libunicase-0d3393aefb958760.rmeta: C:\Users\nange\.cargo\registry\src\index.crates.io-1949cf8c6b5b557f\unicase-2.10.0\src\lib.rs C:\Users\nange\.cargo\registry\src\index.crates.io-1949cf8c6b5b557f\unicase-2.10.0\src\ascii.rs C:\Users\nange\.cargo\registry\src\index.crates.io-1949cf8c6b5b557f\unicase-2.10.0\src\unicode\mod.rs C:\Users\nange\.cargo\registry\src\index.crates.io-1949cf8c6b5b557f\unicase-2.10.0\src\unicode\map.rs
+
+C:\Users\nange\.cargo\registry\src\index.crates.io-1949cf8c6b5b557f\unicase-2.10.0\src\lib.rs:
+C:\Users\nange\.cargo\registry\src\index.crates.io-1949cf8c6b5b557f\unicase-2.10.0\src\ascii.rs:
+C:\Users\nange\.cargo\registry\src\index.crates.io-1949cf8c6b5b557f\unicase-2.10.0\src\unicode\mod.rs:
+C:\Users\nange\.cargo\registry\src\index.crates.io-1949cf8c6b5b557f\unicase-2.10.0\src\unicode\map.rs:

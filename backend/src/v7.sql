@@ -1,0 +1,7 @@
+BEGIN;
+ALTER TABLE users ADD COLUMN disabled INTEGER NOT NULL DEFAULT 0;
+CREATE TABLE audit(id INTEGER PRIMARY KEY, at TEXT NOT NULL DEFAULT (datetime('now')), branch_id INTEGER NOT NULL,
+  user_id INTEGER NOT NULL REFERENCES users(id), approver_id INTEGER REFERENCES users(id),
+  action TEXT NOT NULL, detail TEXT NOT NULL);
+PRAGMA user_version=7;
+COMMIT;

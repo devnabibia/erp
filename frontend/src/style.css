@@ -1,0 +1,25 @@
+body{margin:0;font:16px/1.4 system-ui,sans-serif;background:#eef2ef;color:#14261c}
+.layout{display:flex;min-height:100vh}
+nav{width:190px;flex-shrink:0;padding:16px 8px;background:#14532d;color:#fff}
+nav ul{list-style:none;padding:0;margin:16px 0}nav li{margin-bottom:4px}
+nav button{width:100%;text-align:left;background:none;color:#fff;border-color:transparent}
+nav button.on{background:#facc15;color:#14261c}
+main{flex:1;min-width:0;padding:16px;max-width:900px;margin:0 auto;overflow-x:auto}
+@media(max-width:640px){.layout{display:block;min-height:0}nav{width:auto;padding:8px}nav ul{display:flex;flex-wrap:wrap;gap:4px;margin:8px 0 0}nav li{margin:0}}
+input,select,button{font:inherit;padding:8px;border:1px solid #8aa394;border-radius:4px}
+button{background:#fff;cursor:pointer}button.on{background:#facc15}
+form{display:flex;gap:8px;flex-wrap:wrap;margin-bottom:16px}
+table{width:100%;border-collapse:collapse;background:#fff}td,th{padding:8px;text-align:left;border-bottom:1px solid #dde5e0}
+.total{font-size:3rem;font-weight:700;text-align:right;font-variant-numeric:tabular-nums}.low{color:#b91c1c}
+@media print{body *{visibility:hidden}.receipt,.receipt *{visibility:visible}.receipt{position:absolute;top:0;left:0;width:72mm}.receipt button{display:none}}
+.cards{display:grid;grid-template-columns:repeat(auto-fit,minmax(160px,1fr));gap:12px}
+.cards div{background:#fff;padding:12px;border-radius:6px}.cards b{display:block;font-size:1.6rem}
+.bar{height:14px;background:#14532d;border-radius:3px}
+main:has(.pos){max-width:1300px}
+.pos{display:grid;grid-template-columns:minmax(0,1fr) minmax(300px,420px);gap:16px;align-items:start}
+.search{flex:1;min-width:0}
+.tiles{display:grid;grid-template-columns:repeat(auto-fill,minmax(130px,1fr));gap:8px}
+.tiles button{text-align:left;min-height:90px}.tiles b,.tiles small{display:block}
+button:disabled{opacity:.5;cursor:default}
+.qty{white-space:nowrap}.row{display:flex;gap:6px;flex-wrap:wrap;margin-bottom:8px}
+@media(max-width:900px){.pos{grid-template-columns:1fr}}

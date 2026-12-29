@@ -1,0 +1,7 @@
+BEGIN;
+CREATE TABLE returns(id INTEGER PRIMARY KEY, sale_id INTEGER NOT NULL REFERENCES sales(id),
+  product_id INTEGER NOT NULL REFERENCES products(id), qty INTEGER NOT NULL CHECK(qty>0),
+  refund INTEGER NOT NULL, vat INTEGER NOT NULL, user_id INTEGER NOT NULL REFERENCES users(id),
+  shift_id INTEGER NOT NULL REFERENCES shifts(id), at TEXT NOT NULL DEFAULT (datetime('now')));
+PRAGMA user_version=2;
+COMMIT;

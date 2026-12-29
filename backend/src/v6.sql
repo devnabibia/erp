@@ -1,0 +1,12 @@
+BEGIN;
+CREATE INDEX sales_branch_at ON sales(branch_id,at);
+CREATE INDEX sales_shift ON sales(shift_id);
+CREATE INDEX items_sale ON sale_items(sale_id);
+CREATE INDEX returns_sale ON returns(sale_id);
+CREATE INDEX returns_shift ON returns(shift_id);
+CREATE INDEX moves_branch ON moves(branch_id,id);
+CREATE INDEX expenses_branch ON expenses(branch_id,id);
+CREATE INDEX expenses_shift ON expenses(shift_id);
+CREATE INDEX sessions_expires ON sessions(expires);
+PRAGMA user_version=6;
+COMMIT;

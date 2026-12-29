@@ -1,0 +1,26 @@
+PRAGMA foreign_keys = ON;
+PRAGMA journal_mode = WAL;
+CREATE TABLE IF NOT EXISTS users(id INTEGER PRIMARY KEY, username TEXT UNIQUE NOT NULL, hash TEXT NOT NULL,
+  role TEXT NOT NULL CHECK(role IN ('admin','cashier')));
+CREATE TABLE IF NOT EXISTS sessions(token TEXT PRIMARY KEY, user_id INTEGER NOT NULL REFERENCES users(id),
+  expires TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS products(id INTEGER PRIMARY KEY, barcode TEXT UNIQUE NOT NULL, name TEXT NOT NULL,
+  price INTEGER NOT NULL CHECK(price>=0), vat_bps INTEGER NOT NULL DEFAULT 0 CHECK(vat_bps>=0),
+  stock INTEGER NOT NULL DEFAULT 0 CHECK(stock>=0), reorder_at INTEGER NOT NULL DEFAULT 5);
+CREATE TABLE IF NOT EXISTS suppliers(id INTEGER PRIMARY KEY, name TEXT NOT NULL, phone TEXT NOT NULL DEFAULT '');
+CREATE TABLE IF NOT EXISTS purchases(id INTEGER PRIMARY KEY, supplier_id INTEGER NOT NULL REFERENCES suppliers(id),
+  product_id INTEGER NOT NULL REFERENCES products(id), qty INTEGER NOT NULL, unit_cost INTEGER NOT NULL,
+  at TEXT NOT NULL DEFAULT (datetime('now')));
+CREATE TABLE IF NOT EXISTS sales(id INTEGER PRIMARY KEY, user_id INTEGER NOT NULL REFERENCES users(id),
+  method TEXT NOT NULL CHECK(method IN ('cash','mpesa','card')), total INTEGER NOT NULL DEFAULT 0,
+  vat INTEGER NOT NULL DEFAULT 0, at TEXT NOT NULL DEFAULT (datetime('now')));
+CREATE TABLE IF NOT EXISTS sale_items(sale_id INTEGER NOT NULL REFERENCES sales(id),
+  product_id INTEGER NOT NULL REFERENCES products(id), qty INTEGER NOT NULL, price INTEGER NOT NULL);
+CREATE TABLE IF NOT EXISTS voids(sale_id INTEGER PRIMARY KEY REFERENCES sales(id),
+  user_id INTEGER NOT NULL REFERENCES users(id), reason TEXT NOT NULL, at TEXT NOT NULL DEFAULT (datetime('now')));
+CREATE TABLE IF NOT EXISTS moves(id INTEGER PRIMARY KEY, product_id INTEGER NOT NULL REFERENCES products(id),
+  qty INTEGER NOT NULL, reason TEXT NOT NULL, at TEXT NOT NULL DEFAULT (datetime('now')));
+CREATE TRIGGER IF NOT EXISTS sold AFTER INSERT ON sale_items BEGIN
+  INSERT INTO moves(product_id,qty,reason) VALUES(NEW.product_id,-NEW.qty,'Sale #'||NEW.sale_id); END;
+CREATE TRIGGER IF NOT EXISTS received AFTER INSERT ON purchases BEGIN
+  INSERT INTO moves(product_id,qty,reason) VALUES(NEW.product_id,NEW.qty,'Purchase #'||NEW.id); END;

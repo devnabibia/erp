@@ -1,0 +1,1 @@
+cargo:rustc-env=MIME_TYPES_GENERATED_PATH=C:\Users\nange\Downloads\supermarket-erp\supermarket-erp\backend\target\release\build\mime_guess/eef1fefcd65fff81\out\mime_types_generated.rs

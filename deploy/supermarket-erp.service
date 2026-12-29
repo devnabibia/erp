@@ -1,0 +1,16 @@
+[Unit]
+Description=Supermarket ERP
+After=network.target
+
+[Service]
+User=erp
+WorkingDirectory=/opt/supermarket-erp/backend
+ExecStart=/opt/supermarket-erp/backend/target/release/supermarket-erp
+EnvironmentFile=/etc/supermarket-erp.env
+Restart=always
+RestartSec=3
+LimitNOFILE=65535
+NoNewPrivileges=true
+
+[Install]
+WantedBy=multi-user.target

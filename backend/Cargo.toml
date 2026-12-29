@@ -1,0 +1,22 @@
+[package]
+name = "supermarket-erp"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.85"
+resolver = "3"
+
+[dependencies]
+csv = "1"
+r2d2 = "=0.8.10"
+r2d2_sqlite = "0.25"
+scheduled-thread-pool = "=0.2.7" # newer releases need Rust 1.95
+base64 = "0.22"
+reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"] }
+axum = "0.8"
+tokio = { version = "1", features = ["full"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+rusqlite = { version = "0.32", features = ["bundled"] }
+argon2 = "0.5"
+rand_core = { version = "0.6", features = ["getrandom"] }
+tower-http = { version = "0.6", features = ["fs", "catch-panic"] }
