@@ -26,3 +26,11 @@ move `erp.db`, `erp.db-wal` and `erp.db-shm` somewhere safe, copy the chosen bac
 
 ## Checks
 `(cd backend && cargo build) && python3 tests/smoke.py` runs the end-to-end tests. `GET /api/health` is for monitoring.
+
+## Receipt printer and cash drawer
+For an ESC/POS network printer set `PRINTER_ADDR=192.168.1.50:9100` and `SHOP_NAME`. Plug the drawer into the printer.
+The server connects to the printer, so it must be on the same network.
+
+## Scale labels
+Give a weighed product a 7-digit barcode starting with 2 (the first 7 digits your scale prints).
+The till reads the next 5 digits as grams. Set the scale to print weight, not price.

@@ -1,11 +1,13 @@
 """End-to-end checks on a throwaway database. From the project root:
    (cd backend && cargo build) && python3 tests/smoke.py"""
-import json, os, subprocess, tempfile, time, urllib.request, urllib.error
+import json, os, socket, subprocess, tempfile, time, urllib.request, urllib.error
 
 BIN = os.path.abspath("backend/target/debug/supermarket-erp")
 URL = "http://127.0.0.1:8099/api/"
 work = tempfile.mkdtemp()
 env = {k: v for k, v in os.environ.items() if not k.startswith("MPESA_")}
+printer = socket.create_server(("127.0.0.1", 0))
+env.update(PRINTER_ADDR="127.0.0.1:%d" % printer.getsockname()[1])
 env.update(ADMIN_PASSWORD="test-pass-123", BIND="127.0.0.1:8099", BACKUP_DIR=work + "/backups")
 server = subprocess.Popen([BIN], cwd=work, env=env)
 token = ""
@@ -69,6 +71,50 @@ try:
     for _ in range(2):
         call("returns", {"sale_id": promo["id"], "barcode": "1", "qty": 1})
     assert call("returns", {"sale_id": promo["id"], "barcode": "1", "qty": 1})["refund"] == 3600
+    call("shifts/close", {"amount": 0})
+    call("shifts/open", {"amount": 0})
+    split = call("sales", {"method": "card", "cash": 1000, "items": [{"product_id": 1, "qty": 1}]})
+    call("orders", {"supplier_id": 1, "lines": [{"product_id": 1, "qty": 1, "unit_cost": 4000}] * 2})
+    owed = call("supply")["balances"][0]["owed"]
+    call("orders/close", {"id": 1, "received": True})
+    call("orders/close", {"id": 1, "received": True}, 400)
+    call("supplier-payments", {"supplier_id": 1, "amount": 500, "method": "till"})
+    assert call("supply")["balances"][0]["owed"] == owed + 8000 - 500
+    call("shifts/close", {"amount": 500})
+    assert call("shifts")[0]["expected"] == 500, call("shifts")[0]
+    have = [p for p in call("products") if p["id"] == 1][0]["stock"]
+    call("batches", {"product_id": 1, "expiry": "2020-01-01", "qty": 100})
+    call("batches", {"product_id": 1, "expiry": "2099-01-01", "qty": have - 1})
+    assert [(x["qty"], x["expired"]) for x in call("expiring")] == [(1, True)]
+    call("count", {"items": [{"product_id": 1, "qty": 2, "expected": have + 5}]}, 400)
+    assert call("count", {"items": [{"product_id": 1, "qty": 2, "expected": have}]})["changed"] == 1 and [p for p in call("products") if p["id"] == 1][0]["stock"] == 2
+    call("customers", {"name": "Amina", "phone": "0700000000", "limit": 10000})
+    call("shifts/open", {"amount": 0})
+    on_credit = {"method": "cash", "credit": True, "customer": 1, "items": [{"product_id": 1, "qty": 1}]}
+    call("sales", on_credit)
+    call("products", {"barcode": "1", "name": "Milk", "price": 20000, "vat_bps": 1600, "reorder_at": 2})
+    call("sales", on_credit, 400)  # over limit
+    assert call("customers")[0]["owed"] == 6000
+    call("repayments", {"customer_id": 1, "amount": 7000, "method": "cash"}, 400)
+    call("repayments", {"customer_id": 1, "amount": 2000, "method": "cash"})
+    call("shifts/close", {"amount": 2000})
+    assert call("customers")[0]["owed"] == 4000 and call("shifts")[0]["expected"] == 2000
+    call("shifts/open", {"amount": 0})
+    new = call("sales", {"method": "cash", "items": [{"product_id": 1, "qty": 1}]})
+    assert call("print", {"sale_id": new["id"]})["printed"]
+    conn, _ = printer.accept()
+    paper = b"".join(iter(lambda: conn.recv(4096), b""))
+    assert b"TOTAL 200.00" in paper and paper.endswith(b"\x1bp\x00\x19\xfa"), paper
+    call("purchases", {"supplier_id": 1, "product_id": 1, "qty": 1, "unit_cost": 4000})
+    call("remove", {"kind": "product", "id": 1}, 400)  # has stock
+    call("remove", {"kind": "customer", "id": 1}, 400)  # owes money
+    call("products", {"barcode": "77", "name": "Typo", "price": 100, "vat_bps": 0, "reorder_at": 1})
+    new_id = [p for p in call("products") if p["barcode"] == "77"][0]["id"]
+    call("edit", {"kind": "product", "id": new_id, "name": "Fixed", "code": "78", "price": 200})
+    assert [p["name"] for p in call("products") if p["barcode"] == "78"] == ["Fixed"]
+    call("remove", {"kind": "product", "id": new_id})
+    assert all(p["id"] != new_id for p in call("products"))
+    call("sales", {"method": "cash", "items": [{"product_id": new_id, "qty": 1}]}, 400)
     print("ALL CHECKS PASSED")
 finally:
     server.terminate()

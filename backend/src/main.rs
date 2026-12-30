@@ -12,6 +12,11 @@ use tower_http::{catch_panic::CatchPanicLayer, services::ServeDir};
 
 mod mpesa;
 mod ops;
+mod supply;
+mod stocktake;
+mod customers;
+mod printer;
+mod records;
 mod pricing;
 mod reports;
 mod security;
@@ -97,13 +102,14 @@ struct Product {
     #[serde(default)] per: i64,
     #[serde(default)] promo_buy: i64,
     #[serde(default)] promo_free: i64,
+    #[serde(default)] category: String,
 }
 async fn products(State(app): State<App>, u: User) -> Result<Json<Vec<Product>>, Err_> {
     let db = app.db();
-    let mut q = db.prepare("SELECT p.id,barcode,name,price,vat_bps,COALESCE(s.qty,0),reorder_at,per,promo_buy,promo_free FROM products p
-        LEFT JOIN stock s ON s.product_id=p.id AND s.branch_id=?1 ORDER BY name")?;
+    let mut q = db.prepare("SELECT p.id,barcode,name,price,vat_bps,COALESCE(s.qty,0),reorder_at,per,promo_buy,promo_free,category FROM products p
+        LEFT JOIN stock s ON s.product_id=p.id AND s.branch_id=?1 WHERE p.removed=0 ORDER BY name")?;
     let rows = q.query_map([u.branch], |r| Ok(Product { id: r.get(0)?, barcode: r.get(1)?, name: r.get(2)?,
-        price: r.get(3)?, vat_bps: r.get(4)?, stock: r.get(5)?, reorder_at: r.get(6)?, per: r.get(7)?, promo_buy: r.get(8)?, promo_free: r.get(9)? }))?
+        price: r.get(3)?, vat_bps: r.get(4)?, stock: r.get(5)?, reorder_at: r.get(6)?, per: r.get(7)?, promo_buy: r.get(8)?, promo_free: r.get(9)?, category: r.get(10)? }))?
         .collect::<Result<_, _>>()?;
     Ok(Json(rows))
 }
@@ -117,7 +123,7 @@ async fn save_product(State(app): State<App>, u: User, Json(p): Json<Product>) -
         security::audit(&db, &u, None, "Price change", format!("{}: {:.2} to {:.2}", p.name.trim(), old as f64 / 100.0, p.price as f64 / 100.0))?;
     }
     db.execute("INSERT INTO products(barcode,name,price,vat_bps,reorder_at) VALUES(?1,?2,?3,?4,?5)
-        ON CONFLICT(barcode) DO UPDATE SET name=?2,price=?3,vat_bps=?4,reorder_at=?5",
+        ON CONFLICT(barcode) DO UPDATE SET name=?2,price=?3,vat_bps=?4,reorder_at=?5,removed=0",
         params![p.barcode.trim(), p.name.trim(), p.price, p.vat_bps, p.reorder_at])?;
     Ok(Json(json!({ "ok": true })))
 }
@@ -125,7 +131,7 @@ async fn save_product(State(app): State<App>, u: User, Json(p): Json<Product>) -
 async fn suppliers(State(app): State<App>, u: User) -> Res {
     u.admin()?;
     let db = app.db();
-    let mut q = db.prepare("SELECT id,name,phone FROM suppliers ORDER BY name")?;
+    let mut q = db.prepare("SELECT id,name,phone FROM suppliers WHERE removed=0 ORDER BY name")?;
     let rows: Vec<Value> = q.query_map([], |r| Ok(json!({ "id": r.get::<_, i64>(0)?,
         "name": r.get::<_, String>(1)?, "phone": r.get::<_, String>(2)? })))?.collect::<Result<_, _>>()?;
     Ok(Json(json!(rows)))
@@ -156,7 +162,7 @@ async fn receive(State(app): State<App>, u: User, Json(p): Json<Purchase>) -> Re
 #[derive(Serialize, Deserialize)]
 struct Line { product_id: i64, qty: i64, discount: Option<i64> }
 #[derive(Deserialize)]
-struct Sale { method: String, items: Vec<Line>, key: Option<String>, approval: Option<security::Approval> }
+struct Sale { customer: Option<i64>, credit: Option<bool>, cash: Option<i64>, method: String, items: Vec<Line>, key: Option<String>, approval: Option<security::Approval> }
 // Prices come from the database, never the client. Any failure rolls back the whole sale.
 async fn sell(State(app): State<App>, u: User, Json(s): Json<Sale>) -> Res {
     if s.method == "mpesa" && mpesa::enabled() { return Err(bad("Use the M-Pesa payment request")); }
@@ -170,7 +176,12 @@ async fn sell(State(app): State<App>, u: User, Json(s): Json<Sale>) -> Res {
         if let Some((id, total, vat)) = done { return Ok(Json(json!({ "id": id, "total": total, "vat": vat }))); }
     }
     let (id, total, vat) = record(&tx, &u, &s.method, &s.items)?;
-    tx.execute("UPDATE sales SET request_key=?1 WHERE id=?2", params![s.key, id])?;
+    let cash = s.cash.unwrap_or(0);
+    if cash < 0 || (cash > 0 && (s.method == "cash" || cash >= total)) { return Err(bad("The cash part must be less than the total")); }
+    let credit = s.credit.unwrap_or(false);
+    if credit && (s.method != "cash" || cash > 0) { return Err(bad("A credit sale cannot also take payment")); }
+    tx.execute("UPDATE sales SET request_key=?1,cash_part=?2 WHERE id=?3", params![s.key, cash, id])?;
+    customers::attach(&tx, id, s.customer, credit)?;
     tx.commit()?;
     Ok(Json(json!({ "id": id, "total": total, "vat": vat })))
 }
@@ -187,7 +198,7 @@ fn record(tx: &Connection, u: &User, method: &str, items: &[Line]) -> Result<(i6
         let pct = l.discount.unwrap_or(0);
         if !(0..=100).contains(&pct) { return Err(bad("Invalid discount")); }
         let (price, bps, per, buy, free): (i64, i64, i64, i64, i64) = tx.query_row(
-            "SELECT price,vat_bps,per,promo_buy,promo_free FROM products WHERE id=?1",
+            "SELECT price,vat_bps,per,promo_buy,promo_free FROM products WHERE id=?1 AND removed=0",
             [l.product_id], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)))?;
         if l.qty <= 0 || l.qty > 10_000 * per { return Err(bad("Invalid quantity")); }
         let n = tx.execute("UPDATE stock SET qty=qty-?1 WHERE product_id=?2 AND qty>=?1 AND branch_id=?3",
@@ -262,9 +273,11 @@ async fn report(State(app): State<App>, u: User) -> Res {
     u.admin()?;
     let db = app.db();
     let mut q = db.prepare("SELECT method,SUM(n),SUM(total),SUM(vat) FROM (
-        SELECT method,1 AS n,total,vat FROM sales WHERE date(at,'+3 hours')=date('now','+3 hours') AND branch_id=?1
+        SELECT CASE WHEN credit>0 THEN 'credit' ELSE method END AS method,1 AS n,total-cash_part AS total,vat FROM sales WHERE date(at,'+3 hours')=date('now','+3 hours') AND branch_id=?1
           AND id NOT IN (SELECT sale_id FROM voids)
-        UNION ALL SELECT s.method,0,-r.refund,-r.vat FROM returns r JOIN sales s ON s.id=r.sale_id
+        UNION ALL SELECT 'cash',0,cash_part,0 FROM sales WHERE cash_part>0 AND date(at,'+3 hours')=date('now','+3 hours')
+          AND branch_id=?1 AND id NOT IN (SELECT sale_id FROM voids)
+        UNION ALL SELECT CASE WHEN s.credit>0 THEN 'credit' WHEN s.cash_part>0 THEN 'cash' ELSE s.method END,0,-r.refund,-r.vat FROM returns r JOIN sales s ON s.id=r.sale_id
           WHERE date(r.at,'+3 hours')=date('now','+3 hours') AND s.branch_id=?1
         ) GROUP BY method")?;
     let rows: Vec<Value> = q.query_map([u.branch], |r| Ok(json!({ "method": r.get::<_, String>(0)?,
@@ -305,6 +318,11 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     if version < 8 { db.execute_batch(include_str!("v8.sql"))?; }
     if version < 9 { db.execute_batch(include_str!("v9.sql"))?; }
     if version < 10 { db.execute_batch(include_str!("v10.sql"))?; }
+    if version < 11 { db.execute_batch(include_str!("v11.sql"))?; }
+    if version < 12 { db.execute_batch(include_str!("v12.sql"))?; }
+    if version < 13 { db.execute_batch(include_str!("v13.sql"))?; }
+    if version < 14 { db.execute_batch(include_str!("v14.sql"))?; }
+    if version < 15 { db.execute_batch(include_str!("v15.sql"))?; }
     let count: i64 = db.query_row("SELECT COUNT(*) FROM users", [], |r| r.get(0))?;
     if count == 0 {
         let pw = std::env::var("ADMIN_PASSWORD").map_err(|_| "Set ADMIN_PASSWORD for the first run")?;
@@ -352,6 +370,19 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .route("/api/import", post(reports::import))
         .route("/api/profit", get(reports::profit))
         .route("/api/options", post(pricing::options))
+        .route("/api/supply", get(supply::overview))
+        .route("/api/orders", post(supply::order))
+        .route("/api/orders/close", post(supply::close))
+        .route("/api/supplier-payments", post(supply::pay))
+        .route("/api/batches", post(stocktake::add_batch))
+        .route("/api/expiring", get(stocktake::expiring))
+        .route("/api/count", post(stocktake::count))
+        .route("/api/customers", get(customers::list).post(customers::save))
+        .route("/api/repayments", post(customers::repay))
+        .route("/api/redemptions", post(customers::redeem))
+        .route("/api/print", post(printer::receipt))
+        .route("/api/edit", post(records::edit))
+        .route("/api/remove", post(records::remove))
         .route("/api/report", get(report))
         .fallback_service(ServeDir::new("../frontend/dist"))
         .layer(CatchPanicLayer::new()) // a bug in one request must not drop the connection silently

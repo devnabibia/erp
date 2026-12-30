@@ -1,4 +1,4 @@
-export type Product = { id: number; barcode: string; name: string; price: number; vat_bps: number; stock: number; reorder_at: number; per: number; promo_buy: number; promo_free: number };
+export type Product = { id: number; barcode: string; name: string; price: number; vat_bps: number; stock: number; reorder_at: number; per: number; promo_buy: number; promo_free: number; category: string };
 export type Supplier = { id: number; name: string; phone: string };
 export type Row = { method: string; count: number; total: number; vat: number };
 export type Session = { token: string; role: "admin" | "cashier" };

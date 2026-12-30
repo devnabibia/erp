@@ -66,8 +66,10 @@ pub async fn open_shift(State(app): State<App>, u: User, Json(c): Json<Cash>) ->
 pub async fn close_shift(State(app): State<App>, u: User, Json(c): Json<Cash>) -> Res {
     if c.amount < 0 { return Err(bad("Cash cannot be negative")); }
     let n = app.db().execute("UPDATE shifts SET closed_at=datetime('now'), counted=?1, expected=float+
-        (SELECT COALESCE(SUM(total),0) FROM sales WHERE shift_id=shifts.id AND method='cash' AND id NOT IN (SELECT sale_id FROM voids))
-        -(SELECT COALESCE(SUM(r.refund),0) FROM returns r JOIN sales s ON s.id=r.sale_id WHERE r.shift_id=shifts.id AND s.method='cash')
+        (SELECT COALESCE(SUM(CASE WHEN method='cash' THEN total ELSE cash_part END),0) FROM sales WHERE shift_id=shifts.id AND credit=0 AND id NOT IN (SELECT sale_id FROM voids))
+        -(SELECT COALESCE(SUM(r.refund),0) FROM returns r JOIN sales s ON s.id=r.sale_id WHERE r.shift_id=shifts.id AND (s.method='cash' OR s.cash_part>0) AND s.credit=0)
+        +(SELECT COALESCE(SUM(amount),0) FROM repayments WHERE shift_id=shifts.id AND method='cash')
+        -(SELECT COALESCE(SUM(amount),0) FROM supplier_payments WHERE shift_id=shifts.id)
         -(SELECT COALESCE(SUM(amount),0) FROM expenses WHERE shift_id=shifts.id AND cancelled=0)
         WHERE user_id=?2 AND closed_at IS NULL", params![c.amount, u.id])?;
     if n == 0 { return Err(bad("You have no open shift")); }
@@ -75,7 +77,7 @@ pub async fn close_shift(State(app): State<App>, u: User, Json(c): Json<Cash>) -
 }
 
 pub async fn transactions(State(app): State<App>, u: User) -> Res {
-    rows(&app.db(), "SELECT json_object('id',s.id,'at',datetime(s.at,'+3 hours'),'cashier',u.username,'method',s.method,
+    rows(&app.db(), "SELECT json_object('id',s.id,'at',datetime(s.at,'+3 hours'),'cashier',u.username,'method',CASE WHEN s.credit>0 THEN 'credit' WHEN s.cash_part>0 THEN 'cash + '||s.method ELSE s.method END,
         'total',s.total,'voided',v.sale_id IS NOT NULL) FROM sales s JOIN users u ON u.id=s.user_id
         LEFT JOIN voids v ON v.sale_id=s.id WHERE s.branch_id=?1 AND (?2='admin' OR s.user_id=?3)
         ORDER BY s.id DESC LIMIT 100", params![u.branch, u.role, u.id])

@@ -43,7 +43,7 @@ async fn call(app: &App, path: &str, mut body: Value) -> Result<Value, Err_> {
 }
 
 #[derive(Deserialize)]
-pub struct Start { phone: String, items: Vec<Line>, approval: Option<security::Approval> }
+pub struct Start { customer: Option<i64>, cash: Option<i64>, phone: String, items: Vec<Line>, approval: Option<security::Approval> }
 pub async fn start(State(app): State<App>, u: User, Json(s): Json<Start>) -> Res {
     let digits: String = s.phone.chars().filter(char::is_ascii_digit).collect();
     let phone = match digits.strip_prefix('0') { Some(rest) => format!("254{rest}"), None => digits };
@@ -55,6 +55,9 @@ pub async fn start(State(app): State<App>, u: User, Json(s): Json<Start>) -> Res
         let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
         record(&tx, &u, "mpesa", &s.items)?.1
     };
+    let cash = s.cash.unwrap_or(0);
+    if cash < 0 || cash >= amount { return Err(bad("The cash part must be less than the total")); }
+    let amount = amount - cash;
     if amount < 100 || amount % 100 != 0 { return Err(bad("M-Pesa needs a total in whole shillings")); }
     let till = std::env::var("MPESA_TILL").or_else(|_| env("MPESA_SHORTCODE"))?;
     let kind = std::env::var("MPESA_TYPE").unwrap_or_else(|_| "CustomerPayBillOnline".into());
@@ -66,8 +69,8 @@ pub async fn start(State(app): State<App>, u: User, Json(s): Json<Start>) -> Res
         _ => { eprintln!("mpesa push: {v}"); return Err(bad("M-Pesa did not accept the request")); }
     };
     let items = serde_json::to_string(&s.items).map_err(|_| bad("Invalid cart"))?;
-    app.db().execute("INSERT INTO mpesa(checkout_id,user_id,phone,amount,items,branch_id) VALUES(?1,?2,?3,?4,?5,?6)",
-        params![id, u.id, phone, amount, items, u.branch])?;
+    app.db().execute("INSERT INTO mpesa(checkout_id,user_id,phone,amount,items,branch_id,cash,customer_id) VALUES(?1,?2,?3,?4,?5,?6,?7,?8)",
+        params![id, u.id, phone, amount, items, u.branch, cash, s.customer])?;
     Ok(Json(json!({ "checkout_id": id })))
 }
 
@@ -98,13 +101,17 @@ pub async fn check(State(app): State<App>, u: User, Json(c): Json<Check>) -> Res
     let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
     let (amount, items, _, sale) = find(&tx)?; // re-read so two checks cannot record two sales
     if let Some(id) = sale {
-        let vat: i64 = tx.query_row("SELECT vat FROM sales WHERE id=?1", [id], |r| r.get(0))?;
-        return Ok(Json(json!({ "status": "paid", "id": id, "total": amount, "vat": vat })));
+        let (total, vat): (i64, i64) = tx.query_row("SELECT total,vat FROM sales WHERE id=?1", [id], |r| Ok((r.get(0)?, r.get(1)?)))?;
+        return Ok(Json(json!({ "status": "paid", "id": id, "total": total, "vat": vat })));
     }
     let items: Vec<Line> = serde_json::from_str(&items).map_err(|_| bad("Invalid cart"))?;
     let (id, total, vat) = record(&tx, &u, "mpesa", &items)
         .map_err(|e| bad(&format!("Customer PAID but the sale was not saved: {}. Fix it, then check again.", e.1)))?;
-    if total != amount { return Err(bad("Customer PAID but prices have changed. Restore the price, then check again.")); }
+    let cash: i64 = tx.query_row("SELECT cash FROM mpesa WHERE checkout_id=?1", [&c.checkout_id], |r| r.get(0))?;
+    if total != amount + cash { return Err(bad("Customer PAID but prices have changed. Restore the price, then check again.")); }
+    tx.execute("UPDATE sales SET cash_part=?1 WHERE id=?2", params![cash, id])?;
+    let customer: Option<i64> = tx.query_row("SELECT customer_id FROM mpesa WHERE checkout_id=?1", [&c.checkout_id], |r| r.get(0))?;
+    customers::attach(&tx, id, customer, false)?;
     tx.execute("UPDATE mpesa SET sale_id=?1 WHERE checkout_id=?2", params![id, c.checkout_id])?;
     tx.commit()?;
     Ok(Json(json!({ "status": "paid", "id": id, "total": total, "vat": vat })))

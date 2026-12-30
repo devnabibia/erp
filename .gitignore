@@ -1,0 +1,6 @@
+backend/target/
+backend/erp.db*
+backend/backups/
+frontend/node_modules/
+frontend/dist/
+*.env

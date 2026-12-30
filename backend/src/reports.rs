@@ -34,7 +34,7 @@ pub async fn import(State(app): State<App>, u: User, Json(i): Json<Import>) -> R
         if code.is_empty() || title.is_empty() { return Err(fail()); }
         let exists: bool = tx.query_row("SELECT EXISTS(SELECT 1 FROM products WHERE barcode=?1)", [code], |r| r.get(0))?;
         tx.execute("INSERT INTO products(barcode,name,price,vat_bps,reorder_at,category,cost) VALUES(?1,?2,?3,?4,?5,?6,?7)
-            ON CONFLICT(barcode) DO UPDATE SET name=?2,price=?3,vat_bps=?4,reorder_at=?5,category=?6,cost=?7",
+            ON CONFLICT(barcode) DO UPDATE SET name=?2,price=?3,vat_bps=?4,reorder_at=?5,category=?6,cost=?7,removed=0",
             params![code, title, price, hundredths(vat).ok_or_else(fail)?, reorder, category, hundredths(cost).ok_or_else(fail)?])?;
         if !exists && stock > 0 {
             let id = tx.last_insert_rowid();

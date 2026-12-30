@@ -37,3 +37,25 @@ main:has(.pos){max-width:1400px}
 button:disabled{opacity:.5;cursor:default}
 .qty{white-space:nowrap}.row{display:flex;gap:6px;flex-wrap:wrap;margin-bottom:8px}
 @media(max-width:900px){.pos{grid-template-columns:1fr}}
+.hero{background:linear-gradient(120deg,var(--navy),var(--blue),#0e7490,var(--navy));background-size:300% 300%;animation:drift 14s ease infinite;color:#fff;border-radius:16px;padding:24px;margin-bottom:16px}
+.hero h1{margin:0}.hero p{color:#dbeafe}.actions{display:flex;gap:8px;flex-wrap:wrap}
+main .actions button{background:#ffffff22;border-color:#ffffff55;color:#fff;border-radius:999px}main .actions button:hover{background:#fff;color:var(--navy)}
+.cards .card{color:#fff;border:0;border-radius:14px;animation:rise .5s both;transition:transform .2s}.cards .card:hover{transform:translateY(-4px)}
+.cards .card span{display:block;font-size:1.6rem}.cards .card b{color:#fff}
+.card.green{background:linear-gradient(135deg,#047857,#065f46)}.card.blue{background:linear-gradient(135deg,#2563eb,#1e40af)}
+.card.amber{background:linear-gradient(135deg,#b45309,#92400e)}.card.violet{background:linear-gradient(135deg,#7c3aed,#5b21b6)}
+.panels{display:grid;grid-template-columns:repeat(auto-fit,minmax(290px,1fr));gap:12px;margin-top:12px}
+.panels section{background:#fff;border:1px solid var(--silver-line);border-radius:14px;padding:4px 16px 16px;animation:rise .6s both}
+.chart{display:flex;align-items:flex-end;gap:6px;overflow-x:auto}.chart div{flex:1;text-align:center}.chart small{display:block;font-size:.7rem;color:var(--muted)}
+.chart i{display:block;border-radius:6px 6px 0 0;background:#93b8df;transform-origin:bottom;animation:grow .6s both}.chart i.today{background:linear-gradient(#10b981,#047857)}
+.seller{display:grid;grid-template-columns:1fr auto;gap:2px 8px;margin-bottom:10px}.seller i{grid-column:1/-1;height:6px;min-width:6px;border-radius:3px;background:linear-gradient(90deg,var(--blue),#06b6d4)}
+.chip{display:flex;justify-content:space-between;background:#fef2f2;border-radius:8px;padding:8px 12px;margin:0 0 6px}.chip b{color:#b91c1c}
+.signin{min-height:100vh;max-width:none;display:grid;place-content:center;justify-items:center;background:linear-gradient(135deg,var(--navy-deep),var(--blue),#0e7490);background-size:300% 300%;animation:drift 14s ease infinite}
+.signin>div{background:#fff;padding:32px;border-radius:18px;width:min(92vw,360px);text-align:center;box-shadow:0 20px 50px #0006;animation:rise .5s both}
+.signin form{flex-direction:column;margin:0}
+@keyframes drift{50%{background-position:100% 50%}}
+@keyframes rise{from{opacity:0;transform:translateY(14px)}}
+@keyframes grow{from{transform:scaleY(0)}}
+@media(prefers-reduced-motion:reduce){.hero,.signin,.signin>div,.card,.panels section,.chart i{animation:none!important;transition:none!important}}
+main button.on,main button.on:hover{background:var(--navy);color:#fff;border-color:var(--navy);font-weight:650}
+@media(max-width:640px){nav ul{flex-wrap:nowrap;overflow-x:auto}nav button{white-space:nowrap}}

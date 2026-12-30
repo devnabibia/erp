@@ -7,6 +7,10 @@ import Unmatched from "./Unmatched";
 import { StaffList, Account, Activity } from "./Security";
 import Profit from "./Profit";
 import Options from "./Options";
+import Suppliers from "./Suppliers";
+import Stocktake from "./Stocktake";
+import Customers from "./Customers";
+import Records from "./Records";
 import Expenses from "./Expenses";
 import Dashboard from "./Dashboard";
 import { Shifts, Transactions, Branches } from "./Ops";
@@ -41,11 +45,11 @@ function App() {
   useEffect(() => { if (session) reload(); }, [session, tab]);
 
   if (!session) return (
-    <main><h1>Supermarket ERP</h1>
+    <main className="signin"><div><p aria-hidden="true" style={{ fontSize: "3rem", margin: 0 }}>🛒</p><h1>Supermarket ERP</h1><p>Welcome back. Sign in to start.</p>
       <Form fields={["username", "password"]} button="Sign in"
-        onSave={v => api<Session>("login", v).then(s => { setToken(s.token); setSession(s); setTab(s.role === "admin" ? "Dashboard" : "Point of Sale"); })} /></main>
+        onSave={v => api<Session>("login", v).then(s => { setToken(s.token); setSession(s); setTab(s.role === "admin" ? "Dashboard" : "Point of Sale"); })} /></div></main>
   );
-  const tabs = session.role === "admin" ? ["Dashboard", "Point of Sale", "Shifts", "Transactions", "Stock", "Purchasing", "Expenses", "Branches", "Report", "Profit", "Staff", "Activity", "Account"] : ["Point of Sale", "Shifts", "Transactions", "Account"];
+  const tabs = session.role === "admin" ? ["Dashboard", "Point of Sale", "Customers", "Shifts", "Transactions", "Stock", "Expiry and count", "Edit records", "Purchasing", "Suppliers", "Expenses", "Branches", "Report", "Profit", "Staff", "Activity", "Account"] : ["Point of Sale", "Customers", "Shifts", "Transactions", "Account"];
   return (
     <>
       <div className="layout">
@@ -55,7 +59,7 @@ function App() {
         <button onClick={() => api("logout", {}).catch(() => {}).finally(() => { localStorage.removeItem("pos-cart"); location.reload(); })}>Sign out</button>
       </nav>
       <main>
-        {tab === "Dashboard" && <Dashboard products={products} />}
+        {tab === "Dashboard" && <Dashboard products={products} go={setTab} />}
         {tab === "Point of Sale" && <Till products={products} reload={reload} />}
         {tab === "Stock" && <>
           <Form fields={["barcode", "name", "price", "vat %", "reorder at"]} button="Save product"
@@ -86,6 +90,10 @@ function App() {
         {tab === "Transactions" && <Unmatched reload={reload} />}
         {tab === "Transactions" && <Transactions key={products.reduce((t, p) => t + p.stock, 0)} admin={session.role === "admin"} reload={reload} />}
         {tab === "Branches" && <Branches products={products} reload={reload} />}
+        {tab === "Suppliers" && <Suppliers products={products} reload={reload} />}
+        {tab === "Expiry and count" && <Stocktake products={products} reload={reload} />}
+        {tab === "Customers" && <Customers admin={session.role === "admin"} />}
+        {tab === "Edit records" && <Records products={products} reload={reload} />}
         {tab === "Expenses" && <Expenses />}
         {tab === "Staff" && <StaffList />}
         {tab === "Activity" && <Activity />}
