@@ -24,6 +24,17 @@ The server writes a copy to `backend/backups/` at start and every 6 hours, keepi
 point `BACKUP_DIR` at another drive or synced folder. To restore: stop the server, then in `backend`
 move `erp.db`, `erp.db-wal` and `erp.db-shm` somewhere safe, copy the chosen backup to `erp.db`, and start again.
 
+## Where data is stored
+The database is `erp.db` in the folder the server starts in. `DB_PATH` changes this.
+Container hosts such as Render discard files on each deploy unless they are on a persistent disk:
+attach a disk (for example at `/data`) and set `DB_PATH=/data/erp.db` and `BACKUP_DIR=/data/backups`.
+If you already have data, copy it to the disk before changing these settings.
+
+## Login lockout
+Five wrong passwords lock that username for 15 minutes, for the address they came from only.
+Behind a reverse proxy every request seems to come from the proxy, so set `TRUST_PROXY=1` to use
+the address the proxy adds to `X-Forwarded-For`. Never set it if the server can be reached directly.
+
 ## Checks
 `(cd backend && cargo build) && python3 tests/smoke.py` runs the end-to-end tests. `GET /api/health` is for monitoring.
 
