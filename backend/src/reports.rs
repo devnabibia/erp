@@ -29,13 +29,18 @@ pub async fn import(State(app): State<App>, u: User, Json(i): Json<Import>) -> R
         let [vat, reorder, category, cost, stock] = optional.map(get);
         let (code, title) = (get(Some(barcode)), get(Some(name)));
         let price = hundredths(get(Some(price))).filter(|_| !get(Some(price)).is_empty()).ok_or_else(fail)?;
-        let whole = |s: &str, default: i64| if s.is_empty() { Some(default) } else { s.parse::<i64>().ok().filter(|v| *v >= 0) };
-        let (reorder, stock) = (whole(reorder, 5).ok_or_else(fail)?, whole(stock, 0).ok_or_else(fail)?);
+        // None means the column is missing or the cell is blank: an existing product keeps its value.
+        let whole = |s: &str| if s.is_empty() { Some(None) } else { s.parse::<i64>().ok().filter(|v| *v >= 0).map(Some) };
+        let money = |s: &str| if s.is_empty() { Some(None) } else { hundredths(s).map(Some) };
+        let (reorder, stock) = (whole(reorder).ok_or_else(fail)?, whole(stock).ok_or_else(fail)?.unwrap_or(0));
+        let (vat, cost) = (money(vat).ok_or_else(fail)?, money(cost).ok_or_else(fail)?);
+        let category = (!category.is_empty()).then_some(category);
         if code.is_empty() || title.is_empty() { return Err(fail()); }
         let exists: bool = tx.query_row("SELECT EXISTS(SELECT 1 FROM products WHERE barcode=?1)", [code], |r| r.get(0))?;
-        tx.execute("INSERT INTO products(barcode,name,price,vat_bps,reorder_at,category,cost) VALUES(?1,?2,?3,?4,?5,?6,?7)
-            ON CONFLICT(barcode) DO UPDATE SET name=?2,price=?3,vat_bps=?4,reorder_at=?5,category=?6,cost=?7,removed=0",
-            params![code, title, price, hundredths(vat).ok_or_else(fail)?, reorder, category, hundredths(cost).ok_or_else(fail)?])?;
+        tx.execute("INSERT INTO products(barcode,name,price,vat_bps,reorder_at,category,cost) VALUES(?1,?2,?3,COALESCE(?4,0),COALESCE(?5,5),COALESCE(?6,''),COALESCE(?7,0))
+            ON CONFLICT(barcode) DO UPDATE SET name=?2,price=?3,vat_bps=COALESCE(?4,vat_bps),
+                reorder_at=COALESCE(?5,reorder_at),category=COALESCE(?6,category),cost=COALESCE(?7,cost),removed=0",
+            params![code, title, price, vat, reorder, category, cost])?;
         if !exists && stock > 0 {
             let id = tx.last_insert_rowid();
             tx.execute("INSERT INTO stock VALUES(?1,?2,?3)", params![u.branch, id, stock])?;
