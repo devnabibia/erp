@@ -1,6 +1,7 @@
 use argon2::password_hash::{PasswordHash, PasswordHasher, PasswordVerifier, SaltString};
 use argon2::Argon2;
-use axum::{extract::{FromRequestParts, State}, http::{request::Parts, StatusCode},
+use std::net::SocketAddr;
+use axum::{extract::{ConnectInfo, FromRequestParts, State}, http::{request::Parts, StatusCode},
     response::{IntoResponse, Response}, routing::{get, post}, Json, Router};
 use rand_core::{OsRng, RngCore};
 use rusqlite::{params, Connection, OptionalExtension};
@@ -46,7 +47,19 @@ impl From<rusqlite::Error> for Err_ {
 fn bad(m: &str) -> Err_ { Err_(StatusCode::BAD_REQUEST, m.into()) }
 type Res = Result<Json<Value>, Err_>;
 
-struct User { id: i64, role: String, branch: i64 }
+struct User { id: i64, role: String, branch: i64, ip: String }
+
+// X-Forwarded-For can be forged, so it is read only when TRUST_PROXY says a proxy sets it.
+struct ClientIp(String);
+fn client_ip(p: &Parts) -> String {
+    let forwarded = std::env::var("TRUST_PROXY").is_ok_and(|v| v == "1").then(|| p.headers.get("x-forwarded-for")
+        .and_then(|v| v.to_str().ok()).and_then(|v| v.rsplit(',').next()).map(|v| v.trim().to_string())).flatten();
+    forwarded.unwrap_or_else(|| p.extensions.get::<ConnectInfo<SocketAddr>>().map_or_else(String::new, |c| c.0.ip().to_string()))
+}
+impl FromRequestParts<App> for ClientIp {
+    type Rejection = Err_;
+    async fn from_request_parts(p: &mut Parts, _: &App) -> Result<Self, Err_> { Ok(ClientIp(client_ip(p))) }
+}
 impl User {
     fn admin(&self) -> Result<(), Err_> {
         if self.role == "admin" { Ok(()) } else { Err(Err_(StatusCode::FORBIDDEN, "Admins only".into())) }
@@ -57,10 +70,11 @@ impl FromRequestParts<App> for User {
     async fn from_request_parts(p: &mut Parts, app: &App) -> Result<Self, Err_> {
         let token = p.headers.get("authorization").and_then(|v| v.to_str().ok())
             .and_then(|v| v.strip_prefix("Bearer ")).unwrap_or("");
+        let ip = client_ip(p);
         app.db().query_row(
             "SELECT u.id,u.role,u.branch_id FROM sessions s JOIN users u ON u.id=s.user_id
              WHERE s.token=?1 AND u.disabled=0 AND s.expires>datetime('now')",
-            [token], |r| Ok(User { id: r.get(0)?, role: r.get(1)?, branch: r.get(2)? }),
+            [token], |r| Ok(User { id: r.get(0)?, role: r.get(1)?, branch: r.get(2)?, ip: ip.clone() }),
         ).optional()?.ok_or(Err_(StatusCode::UNAUTHORIZED, "Sign in again".into()))
     }
 }
@@ -72,8 +86,8 @@ fn hash(pw: &str) -> String {
 
 #[derive(Deserialize)]
 struct Login { username: String, password: String }
-async fn login(State(app): State<App>, Json(l): Json<Login>) -> Res {
-    let (id, role) = security::verify(&app, &l.username, l.password).await?;
+async fn login(State(app): State<App>, ClientIp(ip): ClientIp, Json(l): Json<Login>) -> Res {
+    let (id, role) = security::verify(&app, &ip, &l.username, l.password).await?;
     let mut b = [0u8; 32];
     OsRng.fill_bytes(&mut b);
     let token: String = b.iter().map(|x| format!("{x:02x}")).collect();
@@ -175,7 +189,7 @@ async fn sell(State(app): State<App>, u: User, Json(s): Json<Sale>) -> Res {
             params![u.id, key], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?))).optional()?;
         if let Some((id, total, vat)) = done { return Ok(Json(json!({ "id": id, "total": total, "vat": vat }))); }
     }
-    let (id, total, vat) = record(&tx, &u, &s.method, &s.items)?;
+    let (id, total, vat) = record(&tx, &u, open_shift(&tx, &u)?, &s.method, &s.items)?;
     let cash = s.cash.unwrap_or(0);
     if cash < 0 || (cash > 0 && (s.method == "cash" || cash >= total)) { return Err(bad("The cash part must be less than the total")); }
     let credit = s.credit.unwrap_or(false);
@@ -186,11 +200,14 @@ async fn sell(State(app): State<App>, u: User, Json(s): Json<Sale>) -> Res {
     Ok(Json(json!({ "id": id, "total": total, "vat": vat })))
 }
 
+fn open_shift(db: &Connection, u: &User) -> Result<i64, Err_> {
+    db.query_row("SELECT id FROM shifts WHERE user_id=?1 AND closed_at IS NULL", [u.id], |r| r.get(0))
+        .optional()?.ok_or_else(|| bad("Open a shift first"))
+}
+
 // Records a sale inside the caller's transaction. Returns (id, total, vat).
-fn record(tx: &Connection, u: &User, method: &str, items: &[Line]) -> Result<(i64, i64, i64), Err_> {
+fn record(tx: &Connection, u: &User, shift: i64, method: &str, items: &[Line]) -> Result<(i64, i64, i64), Err_> {
     if items.is_empty() { return Err(bad("The cart is empty")); }
-    let shift: i64 = tx.query_row("SELECT id FROM shifts WHERE user_id=?1 AND closed_at IS NULL", [u.id], |r| r.get(0))
-        .optional()?.ok_or_else(|| bad("Open a shift first"))?;
     tx.execute("INSERT INTO sales(user_id,method,branch_id,shift_id) VALUES(?1,?2,?3,?4)", params![u.id, method, u.branch, shift])?;
     let id = tx.last_insert_rowid();
     let (mut total, mut vat) = (0i64, 0i64);
@@ -305,31 +322,26 @@ async fn shutdown() {
 
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
-    let db = Connection::open("erp.db")?;
+    // On hosts with a temporary filesystem, point DB_PATH at a persistent disk.
+    let path = std::env::var("DB_PATH").unwrap_or_else(|_| "erp.db".into());
+    let db = Connection::open(&path)?;
     db.execute_batch(include_str!("schema.sql"))?;
     let version: i64 = db.query_row("PRAGMA user_version", [], |r| r.get(0))?;
-    if version < 1 { db.execute_batch(include_str!("v1.sql"))?; }
-    if version < 2 { db.execute_batch(include_str!("v2.sql"))?; }
-    if version < 3 { db.execute_batch(include_str!("v3.sql"))?; }
-    if version < 4 { db.execute_batch(include_str!("v4.sql"))?; }
-    if version < 5 { db.execute_batch(include_str!("v5.sql"))?; }
-    if version < 6 { db.execute_batch(include_str!("v6.sql"))?; }
-    if version < 7 { db.execute_batch(include_str!("v7.sql"))?; }
-    if version < 8 { db.execute_batch(include_str!("v8.sql"))?; }
-    if version < 9 { db.execute_batch(include_str!("v9.sql"))?; }
-    if version < 10 { db.execute_batch(include_str!("v10.sql"))?; }
-    if version < 11 { db.execute_batch(include_str!("v11.sql"))?; }
-    if version < 12 { db.execute_batch(include_str!("v12.sql"))?; }
-    if version < 13 { db.execute_batch(include_str!("v13.sql"))?; }
-    if version < 14 { db.execute_batch(include_str!("v14.sql"))?; }
-    if version < 15 { db.execute_batch(include_str!("v15.sql"))?; }
+    const STEPS: [&str; 15] = [
+        include_str!("v1.sql"), include_str!("v2.sql"), include_str!("v3.sql"), include_str!("v4.sql"), include_str!("v5.sql"),
+        include_str!("v6.sql"), include_str!("v7.sql"), include_str!("v8.sql"), include_str!("v9.sql"), include_str!("v10.sql"),
+        include_str!("v11.sql"), include_str!("v12.sql"), include_str!("v13.sql"), include_str!("v14.sql"), include_str!("v15.sql"),
+    ];
+    for (sql, step) in STEPS.iter().zip(1..) {
+        if version < step { db.execute_batch(sql)?; }
+    }
     let count: i64 = db.query_row("SELECT COUNT(*) FROM users", [], |r| r.get(0))?;
     if count == 0 {
         let pw = std::env::var("ADMIN_PASSWORD").map_err(|_| "Set ADMIN_PASSWORD for the first run")?;
         db.execute("INSERT INTO users(username,hash,role) VALUES('admin',?1,'admin')", [hash(&pw)])?;
     }
     drop(db);
-    let manager = SqliteConnectionManager::file("erp.db")
+    let manager = SqliteConnectionManager::file(&path)
         .with_init(|c| c.execute_batch("PRAGMA foreign_keys=ON; PRAGMA busy_timeout=10000;"));
     let size = std::thread::available_parallelism().map_or(16, |n| n.get() as u32 * 2).max(16);
     let pool = r2d2::Pool::builder().max_size(size).connection_timeout(std::time::Duration::from_secs(5)).build(manager)?;
@@ -390,6 +402,6 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let address = std::env::var("BIND").unwrap_or_else(|_| "127.0.0.1:8080".into());
     let listener = tokio::net::TcpListener::bind(&address).await?;
     println!("http://{address}");
-    axum::serve(listener, router).with_graceful_shutdown(shutdown()).await?;
+    axum::serve(listener, router.into_make_service_with_connect_info::<SocketAddr>()).with_graceful_shutdown(shutdown()).await?;
     Ok(())
 }
