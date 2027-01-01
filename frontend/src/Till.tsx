@@ -3,6 +3,9 @@ import { api, money, cents, fail, Product } from "./api";
 import type { Customer } from "./Customers";
 
 type Cart = Record<number, number>;
+// Sales held before discounts and customer were kept are a bare Cart.
+type Held = Cart | { cart: Cart; off: Cart; customer: number };
+const unpack = (h: Held) => "cart" in h ? h as { cart: Cart; off: Cart; customer: number } : { cart: h, off: {}, customer: 0 };
 
 // Same rule as pricing::line in the backend, which has the final say.
 const lineAmount = (p: Product, qty: number, pct: number) => {
@@ -23,7 +26,7 @@ function useStored<T>(key: string, initial: T) {
 
 export default function Till({ products, reload }: { products: Product[]; reload: () => void }) {
   const [cart, setCart] = useStored<Cart>("pos-cart", {});
-  const [held, setHeld] = useStored<Cart[]>("pos-held", []);
+  const [held, setHeld] = useStored<Held[]>("pos-held", []);
   const [off, setOff] = useStored<Cart>("pos-discounts", {});
   const [manager, setManager] = useState({ username: "", password: "" });
   const [customers, setCustomers] = useState<Customer[]>([]);
@@ -59,6 +62,7 @@ export default function Till({ products, reload }: { products: Product[]; reload
   };
   const add = (p: Product, n = 1, weighed = false) => {
     if (p.per > 1 && !weighed) n = Number(prompt(`Weight of ${p.name} in grams`) ?? 0);
+    if (!Number.isFinite(n)) return setNote("Enter the weight as a number of grams");
     set(p, (cart[p.id] ?? 0) + n); setQuery(""); setReceipt(null); search.current?.focus(); };
   // "3*barcode" adds three at once.
   const scan = (e: FormEvent) => {
@@ -72,8 +76,8 @@ export default function Till({ products, reload }: { products: Product[]; reload
     else setNote("No single match. Tap a product below.");
   };
   const clear = () => { setCustomer(0); setMethod("cash"); setCashPart(""); setOff({}); setManager({ username: "", password: "" }); setAttempt(null); setCart({}); setTendered(""); setNote(""); };
-  const hold = () => { setHeld([...held, cart]); clear(); };
-  const resume = (i: number) => { setCart(held[i]); setHeld(held.filter((_, j) => j !== i)); };
+  const hold = () => { setHeld([...held, { cart, off, customer }]); clear(); };
+  const resume = (i: number) => { const h = unpack(held[i]); setCart(h.cart); setOff(h.off); setCustomer(h.customer); setHeld(held.filter((_, j) => j !== i)); };
   const pay = () => {
     setBusy(true);
     setNote("");
@@ -98,8 +102,14 @@ export default function Till({ products, reload }: { products: Product[]; reload
     setReceipt({ ...s, method: how, at: new Date().toLocaleString(), paid: given, lines: sold }); clear(); reload();
     api("print", { sale_id: s.id }).catch(e => setNote(e.message));
   };
+  // One check at a time, or a manual and a timed check could both print the receipt.
+  const checking = useRef(false);
   const check = async () => {
-    if (!pending) return;
+    if (!pending || checking.current) return;
+    checking.current = true;
+    try { await confirmPayment(pending); } finally { checking.current = false; }
+  };
+  const confirmPayment = async (pending: { id: string; lines: Receipt["lines"] }) => {
     const r = await api<{ status: string; reason?: string; id: number; total: number; vat: number }>("mpesa/check", { checkout_id: pending.id });
     if (r.status === "paid") { finish(r, pending.lines, "M-Pesa", r.total); setPending(null); setWaiting(""); }
     else if (r.status === "failed") { setPending(null); setWaiting(""); setNote(`M-Pesa: ${r.reason}`); }
@@ -134,7 +144,7 @@ export default function Till({ products, reload }: { products: Product[]; reload
         ))}</div>
       </section>
       <aside>
-        {held.map((c, i) => <button key={i} disabled={lines.length > 0} onClick={() => resume(i)}>Resume held sale {i + 1} ({Object.keys(c).length} items)</button>)}
+        {held.map((c, i) => <button key={i} disabled={lines.length > 0} onClick={() => resume(i)}>Resume held sale {i + 1} ({Object.keys(unpack(c).cart).length} items)</button>)}
         <table><tbody>{lines.map(p => (
           <tr key={p.id} className={cart[p.id] > p.stock ? "low" : ""}><td>{p.name}<br /><small>{money(p.price)} {p.per > 1 ? "per kg" : "each"}{p.promo_free > 0 && `, buy ${p.promo_buy} get ${p.promo_free}`}</small><br /><input type="number" min="0" max="100" style={{ width: 96 }} placeholder="% off" aria-label={`Discount percent for ${p.name}`} value={off[p.id] || ""} onChange={e => setOff({ ...off, [p.id]: Math.min(100, Math.max(0, Math.floor(Number(e.target.value)))) })} /></td>
             <td className="qty">{p.per > 1 ? <><input type="number" min="0" style={{ width: 90 }} value={cart[p.id]} onChange={e => set(p, Number(e.target.value))} /> g</> : <><button aria-label={`One less ${p.name}`} onClick={() => set(p, cart[p.id] - 1)}>-</button> {cart[p.id]} <button aria-label={`One more ${p.name}`} onClick={() => set(p, cart[p.id] + 1)}>+</button></>}</td>
