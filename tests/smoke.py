@@ -1,6 +1,24 @@
 """End-to-end checks on a throwaway database. From the project root:
    (cd backend && cargo build) && python3 tests/smoke.py"""
-import json, os, socket, subprocess, tempfile, time, urllib.request, urllib.error
+import json, os, socket, subprocess, tempfile, threading, time, urllib.request, urllib.error
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+# Stands in for Safaricom: every payment request is accepted and then reports as paid.
+class Safaricom(BaseHTTPRequestHandler):
+    def reply(self):
+        self.rfile.read(int(self.headers.get("content-length") or 0))
+        body = json.dumps({"access_token": "t", "CheckoutRequestID": "ws_%d" % time.time_ns(),
+                           "ResponseCode": "0", "ResultCode": "0"}).encode()
+        self.send_response(200)
+        self.send_header("content-type", "application/json")
+        self.send_header("content-length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+    do_GET = do_POST = reply
+    def log_message(self, *args): pass
+
+safaricom = ThreadingHTTPServer(("127.0.0.1", 0), Safaricom)
+threading.Thread(target=safaricom.serve_forever, daemon=True).start()
 
 BIN = os.path.abspath("backend/target/debug/supermarket-erp")
 URL = "http://127.0.0.1:8099/api/"
@@ -9,12 +27,15 @@ env = {k: v for k, v in os.environ.items() if not k.startswith("MPESA_")}
 printer = socket.create_server(("127.0.0.1", 0))
 env.update(PRINTER_ADDR="127.0.0.1:%d" % printer.getsockname()[1])
 env.update(ADMIN_PASSWORD="test-pass-123", BIND="127.0.0.1:8099", BACKUP_DIR=work + "/backups")
+env.update(MPESA_BASE="http://127.0.0.1:%d" % safaricom.server_port, MPESA_CONSUMER_KEY="k", MPESA_CONSUMER_SECRET="s",
+           MPESA_SHORTCODE="1", MPESA_PASSKEY="p", MPESA_CALLBACK_URL="https://example.com/cb",
+           NO_PROXY="127.0.0.1", no_proxy="127.0.0.1", TRUST_PROXY="1")
 server = subprocess.Popen([BIN], cwd=work, env=env)
 token = ""
 
-def call(path, body=None, expect=200):
+def call(path, body=None, expect=200, ip="10.0.0.1"):
     req = urllib.request.Request(URL + path, None if body is None else json.dumps(body).encode(),
-                                 {"content-type": "application/json", "authorization": "Bearer " + token})
+                                 {"content-type": "application/json", "authorization": "Bearer " + token, "x-forwarded-for": ip})
     try:
         with urllib.request.urlopen(req, timeout=10) as r:
             status, data = r.status, json.load(r)
@@ -57,6 +78,12 @@ try:
     assert call("import", {"csv": csv})["count"] == 1
     call("import", {"csv": "barcode,name,price\n3,Ok,10\n4,Bad,abc\n"}, 400)
     assert len(call("products")) == 2, "a failed import saved rows"
+    bread = lambda: [p for p in call("products") if p["barcode"] == "2"][0]
+    call("import", {"csv": "barcode,name,price,vat,reorder,category,cost\n2,Bread,65,16,9,Bakery,50\n"})
+    for again in ("barcode,name,price\n2,Bread,70\n", "barcode,name,price,vat,reorder,category,cost\n2,Bread,70,,,,\n"):
+        call("import", {"csv": again})
+        b = bread()
+        assert (b["price"], b["vat_bps"], b["reorder_at"], b["category"], b["stock"]) == (7000, 1600, 9, "Bakery", 4), b
     report = call("profit?from=2000-01-01&to=2100-01-01")
     assert sum(l["qty"] for l in report["sales"]) == 3 and report["sales"][0]["cost"] > 0
     call("shifts/open", {"amount": 0})
@@ -90,6 +117,8 @@ try:
     assert call("count", {"items": [{"product_id": 1, "qty": 2, "expected": have}]})["changed"] == 1 and [p for p in call("products") if p["id"] == 1][0]["stock"] == 2
     call("customers", {"name": "Amina", "phone": "0700000000", "limit": 10000})
     call("shifts/open", {"amount": 0})
+    call("customers", {"name": "Amina W", "phone": "0700000000"})
+    assert (call("customers")[0]["name"], call("customers")[0]["limit"]) == ("Amina W", 10000), "blank limit erased it"
     on_credit = {"method": "cash", "credit": True, "customer": 1, "items": [{"product_id": 1, "qty": 1}]}
     call("sales", on_credit)
     call("products", {"barcode": "1", "name": "Milk", "price": 20000, "vat_bps": 1600, "reorder_at": 2})
@@ -115,6 +144,32 @@ try:
     call("remove", {"kind": "product", "id": new_id})
     assert all(p["id"] != new_id for p in call("products"))
     call("sales", {"method": "cash", "items": [{"product_id": new_id, "qty": 1}]}, 400)
+    # An admin confirming a cashier's M-Pesa payment must not move it to the admin's shift.
+    call("purchases", {"supplier_id": 1, "product_id": 1, "qty": 5, "unit_cost": 4000})
+    call("users", {"username": "jane", "password": "jane-pass-123", "role": "cashier"})
+    admin, token = token, call("login", {"username": "jane", "password": "jane-pass-123"})["token"]
+    cashier = token
+    call("shifts/open", {"amount": 0})
+    cart = {"phone": "0700000000", "cash": 5000, "items": [{"product_id": 1, "qty": 1}]}
+    open_one = call("mpesa/start", cart)["checkout_id"]
+    late_one = call("mpesa/start", cart)["checkout_id"]
+    token = admin
+    assert call("mpesa/check", {"checkout_id": open_one})["status"] == "paid"
+    assert call("transactions")[0]["cashier"] == "jane"
+    token = cashier
+    call("shifts/close", {"amount": 10000})
+    assert call("shifts")[0]["expected"] == 5000
+    token = admin
+    assert call("mpesa/check", {"checkout_id": late_one})["status"] == "paid"
+    token = cashier
+    assert call("shifts")[0]["expected"] == 10000, "late confirmation missed the closed shift"
+
+    # Wrong passwords from one address must not lock the same name out elsewhere.
+    for _ in range(5):
+        call("login", {"username": "admin", "password": "wrong"}, 401, ip="203.0.113.9")
+    good = {"username": "admin", "password": "test-pass-123"}
+    call("login", good, 400, ip="203.0.113.9")
+    call("login", good, ip="10.0.0.1")
     print("ALL CHECKS PASSED")
 finally:
     server.terminate()
