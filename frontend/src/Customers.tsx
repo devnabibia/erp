@@ -16,7 +16,7 @@ export default function Customers({ admin }: { admin: boolean }) {
   return (
     <>
       <h1>Customers</h1>
-      <form onSubmit={send("customers", v => ({ name: v.name, phone: v.phone, limit: cents(v.limit || 0) }))}>
+      <form onSubmit={send("customers", v => ({ name: v.name, phone: v.phone, limit: v.limit ? cents(v.limit) : null }))}>
         <input name="name" placeholder="Name" required />
         <input name="phone" placeholder="Phone" required />
         {admin && <input name="limit" type="number" min="0" step="0.01" placeholder="Credit limit" />}
