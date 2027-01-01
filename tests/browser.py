@@ -57,6 +57,15 @@ try:
         page.get_by_role("button", name="Complete sale").click()
         expect(page.get_by_text("Receipt #1")).to_be_visible()
 
+        # A held sale comes back with its discount.
+        page.get_by_role("button", name="Milk 500ml").first.click()
+        off = page.get_by_label("Discount percent for Milk 500ml")
+        off.fill("3")
+        page.get_by_role("button", name="Hold", exact=True).click()
+        page.get_by_role("button", name="Resume held sale 1").click()
+        expect(off).to_have_value("3")
+        page.get_by_role("button", name="Clear", exact=True).click()
+
         go("Dashboard")
         expect(page.get_by_text("1 sale so far")).to_be_visible()
         page.wait_for_timeout(1200)
