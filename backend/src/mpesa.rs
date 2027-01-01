@@ -53,7 +53,7 @@ pub async fn start(State(app): State<App>, u: User, Json(s): Json<Start>) -> Res
     let amount = {
         let mut db = app.db();
         let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
-        record(&tx, &u, "mpesa", &s.items)?.1
+        record(&tx, &u, open_shift(&tx, &u)?, "mpesa", &s.items)?.1
     };
     let cash = s.cash.unwrap_or(0);
     if cash < 0 || cash >= amount { return Err(bad("The cash part must be less than the total")); }
@@ -105,13 +105,20 @@ pub async fn check(State(app): State<App>, u: User, Json(c): Json<Check>) -> Res
         return Ok(Json(json!({ "status": "paid", "id": id, "total": total, "vat": vat })));
     }
     let items: Vec<Line> = serde_json::from_str(&items).map_err(|_| bad("Invalid cart"))?;
-    let (id, total, vat) = record(&tx, &u, "mpesa", &items)
+    // Credit the cashier who asked for payment, even if someone else confirms it later.
+    let (seller, shift, closed): (User, i64, bool) = tx.query_row(
+        "SELECT m.user_id,m.branch_id,h.id,h.closed_at IS NOT NULL FROM mpesa m JOIN shifts h
+         ON h.user_id=m.user_id AND h.opened_at<=m.at WHERE m.checkout_id=?1 ORDER BY h.id DESC LIMIT 1", [&c.checkout_id],
+        |r| Ok((User { id: r.get(0)?, role: String::new(), branch: r.get(1)?, ip: String::new() }, r.get(2)?, r.get(3)?)))?;
+    let (id, total, vat) = record(&tx, &seller, shift, "mpesa", &items)
         .map_err(|e| bad(&format!("Customer PAID but the sale was not saved: {}. Fix it, then check again.", e.1)))?;
     let cash: i64 = tx.query_row("SELECT cash FROM mpesa WHERE checkout_id=?1", [&c.checkout_id], |r| r.get(0))?;
     if total != amount + cash { return Err(bad("Customer PAID but prices have changed. Restore the price, then check again.")); }
     tx.execute("UPDATE sales SET cash_part=?1 WHERE id=?2", params![cash, id])?;
     let customer: Option<i64> = tx.query_row("SELECT customer_id FROM mpesa WHERE checkout_id=?1", [&c.checkout_id], |r| r.get(0))?;
     customers::attach(&tx, id, customer, false)?;
+    // A closed shift already has its expected cash worked out, so add this sale's cash part.
+    if closed { tx.execute("UPDATE shifts SET expected=expected+?1 WHERE id=?2", params![cash, shift])?; }
     tx.execute("UPDATE mpesa SET sale_id=?1 WHERE checkout_id=?2", params![id, c.checkout_id])?;
     tx.commit()?;
     Ok(Json(json!({ "status": "paid", "id": id, "total": total, "vat": vat })))
