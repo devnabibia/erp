@@ -34,15 +34,16 @@ pub async fn list(State(app): State<App>, _u: User) -> Res {
 }
 
 #[derive(Deserialize)]
-pub struct Customer { name: String, phone: String, limit: i64 }
+pub struct Customer { name: String, phone: String, limit: Option<i64> }
 // Anyone can register a customer; only an admin can give or change a credit limit.
 pub async fn save(State(app): State<App>, u: User, Json(c): Json<Customer>) -> Res {
-    if c.name.trim().is_empty() || c.phone.trim().is_empty() || c.limit < 0 { return Err(bad("Enter a name and phone number")); }
+    if c.name.trim().is_empty() || c.phone.trim().is_empty() || c.limit.is_some_and(|l| l < 0) { return Err(bad("Enter a name and phone number")); }
     let db = app.db();
     if u.role == "admin" {
-        db.execute("INSERT INTO customers(name,phone,credit_limit) VALUES(?1,?2,?3) ON CONFLICT(phone) DO UPDATE SET name=?1,credit_limit=?3,removed=0",
+        db.execute("INSERT INTO customers(name,phone,credit_limit) VALUES(?1,?2,COALESCE(?3,0)) ON CONFLICT(phone) DO UPDATE SET name=?1,credit_limit=COALESCE(?3,credit_limit),removed=0",
             params![c.name.trim(), c.phone.trim(), c.limit])?;
-        security::audit(&db, &u, None, "Customer saved", format!("{}: limit {:.2}", c.phone.trim(), c.limit as f64 / 100.0))?;
+        let limit = c.limit.map_or("unchanged".into(), |l| format!("{:.2}", l as f64 / 100.0));
+        security::audit(&db, &u, None, "Customer saved", format!("{}: limit {limit}", c.phone.trim()))?;
     } else {
         db.execute("INSERT INTO customers(name,phone) VALUES(?1,?2)", params![c.name.trim(), c.phone.trim()])?;
     }
