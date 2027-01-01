@@ -10,12 +10,13 @@ fn failures<T>(f: impl FnOnce(&mut HashMap<String, (u32, Instant)>) -> T) -> T {
     f(FAILURES.lock().unwrap_or_else(|e| e.into_inner()).get_or_insert_with(HashMap::new))
 }
 
-// Checks a username and password. Five wrong tries lock that name for 15 minutes.
-pub async fn verify(app: &App, username: &str, password: String) -> Result<(i64, String), Err_> {
+// Checks a username and password. Five wrong tries from one address lock that name there for 15 minutes.
+pub async fn verify(app: &App, ip: &str, username: &str, password: String) -> Result<(i64, String), Err_> {
     let wrong = || Err_(StatusCode::UNAUTHORIZED, "Wrong username or password".into());
+    let key = format!("{ip} {username}");
     let locked = failures(|m| {
         m.retain(|_, v| v.1.elapsed() < LOCK);
-        m.get(username).is_some_and(|v| v.0 >= 5)
+        m.get(&key).is_some_and(|v| v.0 >= 5)
     });
     if locked { return Err(bad("Too many wrong passwords. Wait 15 minutes.")); }
     let row: Option<(i64, String, String)> = app.db().query_row(
@@ -28,9 +29,9 @@ pub async fn verify(app: &App, username: &str, password: String) -> Result<(i64,
         .await.map_err(|_| wrong())?;
     drop(permit);
     match row {
-        Some((id, _, role)) if ok => { failures(|m| m.remove(username)); Ok((id, role)) }
+        Some((id, _, role)) if ok => { failures(|m| m.remove(&key)); Ok((id, role)) }
         _ => {
-            failures(|m| { let v = m.entry(username.into()).or_insert((0, Instant::now())); v.0 += 1; v.1 = Instant::now(); });
+            failures(|m| { let v = m.entry(key).or_insert((0, Instant::now())); v.0 += 1; v.1 = Instant::now(); });
             Err(wrong())
         }
     }
@@ -43,7 +44,7 @@ pub struct Approval { username: String, password: String }
 pub async fn approve(app: &App, u: &User, a: Option<Approval>) -> Result<Option<i64>, Err_> {
     if u.role == "admin" { return Ok(None); }
     let a = a.ok_or_else(|| bad("A manager must approve this"))?;
-    let (id, role) = verify(app, &a.username, a.password).await
+    let (id, role) = verify(app, &u.ip, &a.username, a.password).await
         .map_err(|e| bad(&format!("Approval failed: {}", e.1)))?;
     if role != "admin" { return Err(bad("The approver must be an admin")); }
     Ok(Some(id))
@@ -91,7 +92,7 @@ pub async fn set_password(State(app): State<App>, u: User, Json(p): Json<Passwor
         u.admin()?;
     } else {
         let name: String = app.db().query_row("SELECT username FROM users WHERE id=?1", [u.id], |r| r.get(0))?;
-        verify(&app, &name, p.current.unwrap_or_default()).await.map_err(|e| bad(&e.1))?;
+        verify(&app, &u.ip, &name, p.current.unwrap_or_default()).await.map_err(|e| bad(&e.1))?;
     }
     let new_hash = hash(&p.password);
     let db = app.db();
